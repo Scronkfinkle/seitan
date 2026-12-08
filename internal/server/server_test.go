@@ -76,7 +76,7 @@ func TestWrongKeyLooksLikeMissingRoom(t *testing.T) {
 
 func TestCloseWakesWaitersAndDeletes(t *testing.T) {
 	ctx := context.Background()
-	_, mk, _ := setup(t, server.DefaultLimits)
+	ts, mk, _ := setup(t, server.DefaultLimits)
 	a, b := mk("a"), mk("b")
 	errc := make(chan error)
 	go func() {
@@ -89,14 +89,71 @@ func TestCloseWakesWaitersAndDeletes(t *testing.T) {
 	}
 	select {
 	case err := <-errc:
-		if !errors.Is(err, client.ErrGone) {
-			t.Fatalf("waiter got %v", err)
+		if !errors.Is(err, client.ErrClosed) {
+			t.Fatalf("waiter got %v, want ErrClosed", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("waiter not woken by close")
 	}
-	if _, err := a.Post(ctx, "x"); !errors.Is(err, client.ErrGone) {
+	// Other participants (and the closer) learn it was closed: 410.
+	if _, err := a.Post(ctx, "x"); !errors.Is(err, client.ErrClosed) {
 		t.Fatalf("post after close: %v", err)
+	}
+	if _, _, err := b.List(ctx, 0, 0); !errors.Is(err, client.ErrClosed) {
+		t.Fatalf("list after close: %v", err)
+	}
+	if err := b.Close(ctx); !errors.Is(err, client.ErrClosed) {
+		t.Fatalf("second close: %v", err)
+	}
+	// A wrong token still can't tell the room ever existed: 404.
+	other, _ := protocol.NewSecret()
+	impostor := &client.Conn{Server: ts.URL, Secret: other, HTTP: ts.Client()}
+	if _, _, err := impostor.List(ctx, 0, 0); !errors.Is(err, client.ErrGone) {
+		t.Fatalf("wrong token after close: %v", err)
+	}
+	// The closed id can't be recreated.
+	if _, err := a.Create(ctx, time.Hour); err == nil {
+		t.Fatal("recreated a closed room")
+	}
+}
+
+func TestTombstoneWrongTokenAndExpiry(t *testing.T) {
+	st := server.NewStore(server.DefaultLimits)
+	secret, _ := protocol.NewSecret()
+	id, tok := secret.RoomID(), secret.AccessToken()
+	if _, err := st.Create(id, protocol.HashToken(tok), 80*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(id, tok); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Post(id, tok, "ct"); !errors.Is(err, server.ErrClosed) {
+		t.Fatalf("right token after close: %v", err)
+	}
+	// Wrong token on a closed room: same as a missing room, never ErrClosed.
+	if _, err := st.Post(id, "wrong", "ct"); !errors.Is(err, server.ErrNotFound) {
+		t.Fatalf("wrong token after close: %v", err)
+	}
+	if _, err := st.Create(id, protocol.HashToken(tok), time.Hour); !errors.Is(err, server.ErrExists) {
+		t.Fatalf("recreate closed room: %v", err)
+	}
+	// After the room's original expiry the tombstone is swept.
+	time.Sleep(100 * time.Millisecond)
+	st.Sweep()
+	if _, err := st.Post(id, tok, "ct"); !errors.Is(err, server.ErrNotFound) {
+		t.Fatalf("after tombstone expiry: %v", err)
+	}
+}
+
+func TestHSTS(t *testing.T) {
+	ts, _, _ := setup(t, server.DefaultLimits)
+	res, err := ts.Client().Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got := res.Header.Get("Strict-Transport-Security"); got != "max-age=31536000" {
+		t.Fatalf("HSTS = %q", got)
 	}
 }
 

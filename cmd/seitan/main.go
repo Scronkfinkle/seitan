@@ -79,6 +79,9 @@ func main() {
 		if errors.As(err, &ec) {
 			os.Exit(int(ec))
 		}
+		if errors.Is(err, client.ErrClosed) {
+			err = fmt.Errorf("%w; run `seitan leave` to forget it locally", err)
+		}
 		fmt.Fprintln(os.Stderr, "seitan:", err)
 		os.Exit(1)
 	}
@@ -256,7 +259,7 @@ func cmdClose(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := client.Dial(m).Close(ctx); err != nil && !errors.Is(err, client.ErrGone) {
+	if err := client.Dial(m).Close(ctx); err != nil && !errors.Is(err, client.ErrGone) && !errors.Is(err, client.ErrClosed) {
 		return err
 	}
 	delete(st.Rooms, m.Alias)

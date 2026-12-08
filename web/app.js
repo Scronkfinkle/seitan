@@ -1,4 +1,5 @@
 import { api, newSecret, newSenderId, openRoom } from "./room.js";
+import { parse as parseMarkdown, safeHref } from "./markdown.js";
 
 const $ = (id) => document.getElementById(id);
 const origin = location.origin;
@@ -93,6 +94,10 @@ async function enterRoom(secret) {
         render(m, await decrypt(room, m), sid);
       }
     } catch (err) {
+      if (err.status === 410) {
+        gone("Room was closed by a participant.");
+        break;
+      }
       if (err.status === 404) {
         gone("Room not found: it expired, was closed, or the link is wrong.");
         break;
@@ -125,11 +130,134 @@ function render(m, env, mySid) {
   at.textContent = new Date(env.at || m.received_at).toLocaleTimeString();
   at.title = `#${m.seq}`;
   head.append(from, at);
-  const body = document.createElement("pre");
-  body.textContent = env.body; // never innerHTML: content is untrusted
-  el.append(head, body);
+  // Message content is attacker-controlled: never innerHTML. The raw view is
+  // textContent; the rendered view is built node by node from the parser's AST.
+  const raw = document.createElement("pre");
+  raw.className = "raw";
+  raw.textContent = env.body;
+  if (env.bad) {
+    el.append(head, raw);
+  } else {
+    const body = document.createElement("div");
+    body.className = "md";
+    body.append(renderBlocks(parseMarkdown(String(env.body ?? ""))));
+    raw.hidden = true;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "raw-toggle";
+    toggle.textContent = "raw";
+    toggle.title = "Show exactly what was sent";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.addEventListener("click", () => {
+      const showRaw = raw.hidden;
+      raw.hidden = !showRaw;
+      body.hidden = showRaw;
+      toggle.textContent = showRaw ? "rendered" : "raw";
+      toggle.setAttribute("aria-pressed", String(showRaw));
+    });
+    head.append(toggle);
+    el.append(head, body, raw);
+  }
   $("log").append(el);
   el.scrollIntoView({ block: "end", behavior: "smooth" });
+}
+
+// Builds DOM from web/markdown.js's AST using only createElement and
+// textContent. Element names come from fixed tables, never from content.
+function renderBlocks(blocks) {
+  const frag = document.createDocumentFragment();
+  for (const b of blocks) {
+    let el;
+    switch (b.type) {
+      case "para":
+        el = document.createElement("p");
+        el.append(renderInline(b.children));
+        break;
+      case "heading":
+        el = document.createElement(["h1", "h2", "h3"][Math.min(Math.max(b.level, 1), 3) - 1]);
+        el.append(renderInline(b.children));
+        break;
+      case "code": {
+        el = document.createElement("figure");
+        el.className = "codeblock";
+        if (b.lang) {
+          const cap = document.createElement("figcaption");
+          cap.textContent = b.lang;
+          el.append(cap);
+        }
+        const pre = document.createElement("pre");
+        const code = document.createElement("code");
+        if (/^[\w-]+$/.test(b.lang)) code.className = `language-${b.lang}`;
+        code.textContent = b.text;
+        pre.append(code);
+        el.append(pre);
+        break;
+      }
+      case "quote":
+        el = document.createElement("blockquote");
+        el.append(renderBlocks(b.children));
+        break;
+      case "list":
+        el = document.createElement(b.ordered ? "ol" : "ul");
+        if (b.ordered && b.start !== 1) el.start = b.start;
+        for (const item of b.items) {
+          const li = document.createElement("li");
+          li.append(renderBlocks(item));
+          el.append(li);
+        }
+        break;
+      case "hr":
+        el = document.createElement("hr");
+        break;
+      default:
+        continue;
+    }
+    frag.append(el);
+  }
+  return frag;
+}
+
+function renderInline(nodes) {
+  const frag = document.createDocumentFragment();
+  for (const n of nodes) {
+    switch (n.type) {
+      case "text":
+        frag.append(document.createTextNode(n.text));
+        break;
+      case "br":
+        frag.append(document.createElement("br"));
+        break;
+      case "code": {
+        const c = document.createElement("code");
+        c.textContent = n.text;
+        frag.append(c);
+        break;
+      }
+      case "strong":
+      case "em": {
+        const e = document.createElement(n.type === "strong" ? "strong" : "em");
+        e.append(renderInline(n.children));
+        frag.append(e);
+        break;
+      }
+      case "link": {
+        const href = safeHref(n.href); // re-check: defence in depth
+        if (!href) {
+          frag.append(renderInline(n.children));
+          break;
+        }
+        const a = document.createElement("a");
+        a.href = href;
+        a.rel = "noopener noreferrer nofollow";
+        a.target = "_blank";
+        a.title = href;
+        a.append(renderInline(n.children));
+        frag.append(a);
+        break;
+      }
+    }
+  }
+  return frag;
 }
 
 function setError(msg) {

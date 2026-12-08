@@ -15,7 +15,10 @@ import (
 	"seitan/internal/protocol"
 )
 
-var ErrGone = errors.New("room not found: it expired, was closed, or the link is wrong")
+var (
+	ErrGone   = errors.New("room not found: it expired, was closed, or the link is wrong")
+	ErrClosed = errors.New("room was closed by a participant")
+)
 
 type Message struct {
 	Seq  int64     `json:"seq"`
@@ -67,6 +70,9 @@ func (c *Conn) do(ctx context.Context, method, path string, body, out any) error
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
 		return ErrGone
+	}
+	if res.StatusCode == http.StatusGone {
+		return ErrClosed
 	}
 	if res.StatusCode >= 300 {
 		var e struct{ Error string }

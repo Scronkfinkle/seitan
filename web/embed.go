@@ -3,5 +3,5 @@ package web
 
 import "embed"
 
-//go:embed index.html app.js room.js style.css
+//go:embed index.html app.js room.js markdown.js style.css
 var FS embed.FS

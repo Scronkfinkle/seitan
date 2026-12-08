@@ -70,7 +70,39 @@ details p { color: var(--dim); font-size: 0.9rem; }
 .msg .from { font-weight: 700; }
 .msg.mine .from { color: var(--accent); }
 .msg time { color: var(--dim); }
-.msg pre { margin: 0.25rem 0 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
+.msg pre.raw { margin: 0.25rem 0 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
+.msg .raw-toggle {
+  margin-left: auto;
+  padding: 0 0.3rem;
+  background: transparent;
+  border: none;
+  color: var(--dim);
+  font-weight: 400;
+  font-size: 0.75rem;
+  opacity: 0.6;
+}
+.msg .raw-toggle:hover, .msg .raw-toggle:focus-visible, .msg .raw-toggle[aria-pressed="true"] { opacity: 1; color: var(--accent); }
+
+.md { margin-top: 0.25rem; word-break: break-word; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 0.6rem; }
+.md h1, .md h2, .md h3 { margin: 0.8rem 0 0.4rem; color: var(--fg); text-transform: none; letter-spacing: 0; line-height: 1.3; }
+.md h1 { font-size: 1.2rem; }
+.md h2 { font-size: 1.07rem; }
+.md h3 { font-size: 1rem; color: var(--dim); }
+.md ul, .md ol { margin: 0 0 0.6rem; padding-left: 1.5rem; }
+.md li > p { margin: 0; }
+.md li::marker { color: var(--dim); }
+.md blockquote { margin: 0 0 0.6rem; padding-left: 0.8rem; border-left: 2px solid var(--line); color: var(--dim); }
+.md hr { border: none; border-top: 1px solid var(--line); margin: 0.8rem 0; }
+.md a { color: var(--accent); text-underline-offset: 2px; }
+.md code { font: inherit; }
+.md .codeblock { margin: 0 0 0.6rem; border: 1px solid var(--line); background: #15170f; }
+.md .codeblock figcaption { padding: 0.1rem 0.6rem; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 0.75rem; }
+.md .codeblock pre { margin: 0; padding: 0.5rem 0.6rem; overflow-x: auto; }
+.md .codeblock code { color: var(--fg); white-space: pre; }
+.msg.mine .md .codeblock { background: var(--bg); }
 
 #composer {
   position: sticky;

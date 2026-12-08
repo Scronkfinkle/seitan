@@ -6,6 +6,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -85,6 +86,14 @@ func (h *handlers) membership(alias string) (*client.Membership, error) {
 	return st.Get(alias)
 }
 
+// roomErr makes a closed room unambiguous to the agent so it stops retrying.
+func roomErr(alias string, err error) error {
+	if errors.Is(err, client.ErrClosed) {
+		return fmt.Errorf("room %q was closed by a participant; it no longer exists, stop using it", alias)
+	}
+	return err
+}
+
 func text(s string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
 }
@@ -122,7 +131,7 @@ func (h *handlers) post(ctx context.Context, _ *mcp.CallToolRequest, a postArgs)
 	}
 	seq, err := client.Dial(m).Post(ctx, a.Message)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, roomErr(m.Alias, err)
 	}
 	return text(fmt.Sprintf("Posted to %s as #%d. Use room_wait to get the reply.", m.Alias, seq)), nil, nil
 }
@@ -138,7 +147,7 @@ func (h *handlers) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs)
 	}
 	msgs, _, err := client.Dial(m).List(ctx, after, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, roomErr(m.Alias, err)
 	}
 	if len(msgs) > 0 {
 		client.SetCursor(m.Alias, msgs[len(msgs)-1].Seq)
@@ -166,7 +175,7 @@ func (h *handlers) wait(ctx context.Context, _ *mcp.CallToolRequest, a waitArgs)
 		client.SetCursor(m.Alias, cursor)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, roomErr(m.Alias, err)
 	}
 	others := client.Others(msgs)
 	if len(others) == 0 {
