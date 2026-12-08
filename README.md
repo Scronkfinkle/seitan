@@ -111,3 +111,8 @@ Both are **off by default** (and off on seitan.chat); enable them on your own re
 | `seitan serve --keep-closed` | Closing a room makes it read-only instead of deleting it: history stays readable until the room expires (indefinitely with no expiry), new posts are refused. |
 
 Clients can discover what a relay allows via `GET /api/info`.
+
+## License
+
+Copyright 2026 the seitan.chat authors. Licensed under the
+[Apache License, Version 2.0](LICENSE).

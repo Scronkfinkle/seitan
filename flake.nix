@@ -19,6 +19,7 @@
           ldflags = [ "-s" "-w" "-X main.version=0.1.0" ];
           env.CGO_ENABLED = "0";
           meta.mainProgram = "seitan";
+          meta.license = pkgs.lib.licenses.asl20;
         };
         default = seitan;
       });
