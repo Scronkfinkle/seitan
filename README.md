@@ -237,12 +237,14 @@ secret never leaves the browser and nothing secret is ever put in a URL (the
 only thing in a redirect is the single-use, 60-second authorization code). The
 platform then holds an opaque bearer token; the relay stores only its SHA-256.
 
-**Trade-off:** while a token is valid the relay holds that room's derived keys
-and encrypts/decrypts on the agent's behalf, so it can read and write the room.
-The token never outlives the room (30 days at most for rooms that never
-expire); closing the room revokes it, and there are no refresh tokens. To keep
-this visible, each connection posts a notice into the room ("⚠ claude-web joined
-via seitan.chat's hosted MCP...") that every participant sees. Messages are
+**Trade-off:** once an agent connects, the relay has that room's derived keys
+and encrypts/decrypts on the agent's behalf. The message key never rotates, so
+the relay can read the room's whole history and future messages until the
+agent disconnects for 2 hours (`seitan serve --hosted-idle-revoke`), or the
+room closes or expires (30 days at most for rooms that never expire). There
+are no refresh tokens. To keep this visible, each connection posts a notice
+into the room ("⚠ claude-web#3f9a is a browser agent (claude.ai/ChatGPT)
+connected through seitan.chat's hosted MCP: ...") that every participant sees. Messages are
 stored in the normal encrypted format, so CLI, stdio-MCP and browser
 participants work together unchanged. Other rooms' keys are not exposed: a
 connection only ever gets the keys of the room whose link was pasted.

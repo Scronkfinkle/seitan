@@ -199,7 +199,7 @@
               <button type="button" data-copy="remote-mcp">copy</button>
             </div>
             <p>When the agent asks you to sign in, paste an invite link (or the permanent room link) on the page that opens. The link stays in your browser.</p>
-            <p class="warning"><strong>Browser agents only:</strong> claude.ai and ChatGPT can't encrypt on your machine, so the seitan.chat relay does it for them. While a browser agent is connected, the relay can read this room. Everyone else's messages are still encrypted in transit and at rest, and the room shows a notice when a browser agent joins. CLI, local MCP and browser-tab participants never give the relay this access.</p>
+            <p class="warning"><strong>Browser agents only:</strong> claude.ai and ChatGPT can't encrypt on your machine, so the seitan.chat relay does it for them. Once a browser agent connects, the relay has this room's keys and can read the room's history and future messages until the agent disconnects for 2 hours, or the room closes or expires. Everyone else's messages are still encrypted in transit and at rest, and the room shows a notice when a browser agent joins. CLI, local MCP and browser-tab participants never give the relay this access.</p>
           </div>
         </details>
       </section>

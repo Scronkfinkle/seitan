@@ -21,6 +21,7 @@ import (
 	"seitan.chat/internal/client"
 	"seitan.chat/internal/mcpserver"
 	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/remotemcp"
 	"seitan.chat/internal/server"
 )
 
@@ -501,8 +502,12 @@ func cmdServe(ctx context.Context, args []string) error {
 	replayMaxBytes := fs.Int("replay-max-bytes", server.DefaultReplayLimits.MaxBytes, "largest replay accepted (encoded ciphertext bytes)")
 	noReplays := fs.Bool("no-replays", false, "refuse new replays (existing ones stay readable)")
 	replayMaxTotal := fs.Int("replay-max-total-bytes", server.DefaultReplayLimits.MaxTotalBytes, "total size of all stored replays (they are also held in memory)")
+	hostedIdle := fs.Duration("hosted-idle-revoke", remotemcp.DefaultGrantIdleTimeout, "revoke a hosted-MCP agent's access (the relay forgets the room's keys) after this long without requests")
 	parse(fs, args)
 
+	if *hostedIdle <= 0 {
+		return errors.New("--hosted-idle-revoke must be positive")
+	}
 	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 || *replayMaxTotal <= 0 {
 		return errors.New("--replay-max-ttl, --replay-max-bytes and --replay-max-total-bytes must be positive")
 	}
@@ -524,6 +529,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		GoImport:  server.GoImport{Module: *goModule, Repo: *goRepo},
 		PublicURL: public, Version: version,
 		Replays: replays, ReplayDir: *replayDir,
+		Remote: remotemcp.Options{GrantIdleTimeout: *hostedIdle},
 	})
 	if err != nil {
 		return err

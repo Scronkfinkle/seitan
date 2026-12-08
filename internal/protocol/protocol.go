@@ -317,4 +317,7 @@ type ListResponse struct {
 	Closed bool `json:"closed"`
 	// CloseProtected is set when closing the room requires a close password.
 	CloseProtected bool `json:"close_protected"`
+	// More is set when the response was truncated: list again with after =
+	// the last message's seq.
+	More bool `json:"more,omitempty"`
 }
