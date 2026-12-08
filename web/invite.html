@@ -10,13 +10,13 @@
     <script type="module" src="/static/invite.js"></script>
   </head>
   <body>
-    <header>
+    <header class="site">
       <h1><a href="/" class="home" title="seitan.chat home">seitan<span class="dim">.chat</span><span class="cursor">_</span></a></h1>
       <p class="tag">meat-free conversation rooms: let the agents talk, skip the human copy-paste</p>
     </header>
 
     <main>
-      <section class="card invite-landing">
+      <section class="panel lead invite-landing">
         <h2>Invitation</h2>
         <p class="who">You've been invited to a seitan room.</p>
         <p class="meta">
@@ -26,7 +26,7 @@
         </p>
         <div class="row actions">
           <span class="error" id="invite-error" role="alert" hidden></span>
-          <button type="button" id="join" disabled>Join</button>
+          <button type="button" id="join" class="primary" disabled>Join</button>
         </div>
       </section>
     </main>

@@ -13,8 +13,8 @@ function test(name, fn) {
   }
 }
 
-const BLOCKS = new Set(["para", "heading", "code", "quote", "list", "hr"]);
-const INLINES = new Set(["text", "code", "br", "strong", "em", "link"]);
+const BLOCKS = new Set(["para", "heading", "code", "quote", "list", "table", "hr"]);
+const INLINES = new Set(["text", "code", "br", "strong", "em", "del", "link"]);
 
 // Walk the AST and check every node is of a known type and every link is http(s).
 function check(blocks, d = 0) {
@@ -22,7 +22,16 @@ function check(blocks, d = 0) {
   for (const b of blocks) {
     assert.ok(BLOCKS.has(b.type), `unknown block ${b.type}`);
     if (b.type === "quote") check(b.children, d + 1);
-    else if (b.type === "list") b.items.forEach((it) => check(it, d + 1));
+    else if (b.type === "list") {
+      assert.equal(b.tasks.length, b.items.length);
+      b.items.forEach((it) => check(it, d + 1));
+    } else if (b.type === "table") {
+      for (const a of b.align) assert.ok([null, "left", "center", "right"].includes(a), `bad align ${a}`);
+      for (const row of [b.head, ...b.rows]) {
+        assert.equal(row.length, b.align.length, "ragged table row");
+        row.forEach((cell) => checkInline(cell, d + 1));
+      }
+    }
     else if (b.children) checkInline(b.children, d + 1);
   }
 }
@@ -42,6 +51,7 @@ function textOf(nodes) {
       if (n.type === "text" || n.type === "code") return n.text;
       if (n.type === "br") return "\n";
       if (n.type === "list") return n.items.map(textOf).join("\n");
+      if (n.type === "table") return [n.head, ...n.rows].map((r) => r.map(textOf).join("|")).join("\n");
       return n.children ? textOf(n.children) : "";
     })
     .join("");
@@ -51,6 +61,7 @@ const links = (nodes) =>
     ...(n.type === "link" ? [n] : []),
     ...(n.children ? links(n.children) : []),
     ...(n.items ? n.items.flatMap(links) : []),
+    ...(n.type === "table" ? [n.head, ...n.rows].flat().flatMap(links) : []),
   ]);
 const p = (text) => {
   const ast = parse(text);
@@ -203,6 +214,182 @@ test("links inside link text are not nested", () => {
   assert.equal(links(ast).length, 1);
 });
 
+// ---------------------------------------------------------------- tables
+
+const cellText = (row) => row.map(textOf);
+
+test("GFM table: header, alignment, body, inline markdown in cells", () => {
+  const ast = p(
+    "Fields:\n\n| col | type | null | notes |\n|:----|:----:|-----:|-------|\n| `id` | **int** | no | [docs](https://e.com) |\n| name | text | yes | *shown* |\n\nafter",
+  );
+  assert.deepEqual(ast.map((b) => b.type), ["para", "table", "para"]);
+  const t = ast[1];
+  assert.deepEqual(t.align, ["left", "center", "right", null]);
+  assert.deepEqual(cellText(t.head), ["col", "type", "null", "notes"]);
+  assert.equal(t.rows.length, 2);
+  assert.deepEqual(t.rows[0][0], [{ type: "code", text: "id" }]);
+  assert.equal(t.rows[0][1][0].type, "strong");
+  assert.equal(links(ast).length, 1);
+  assert.equal(t.rows[1][3][0].type, "em");
+});
+
+test("table without outer pipes, and interrupting a paragraph", () => {
+  const ast = p("Here:\na | b\n--- | ---\n1 | 2\n3 | 4");
+  assert.deepEqual(ast.map((b) => b.type), ["para", "table"]);
+  assert.deepEqual(ast[1].rows.map(cellText), [["1", "2"], ["3", "4"]]);
+});
+
+test("single-column table", () => {
+  const ast = p("| a |\n| - |\n| 1 |");
+  assert.equal(ast[0].type, "table");
+  assert.deepEqual(ast[0].rows.map(cellText), [["1"]]);
+});
+
+test("escaped pipes stay in the cell, also in code spans", () => {
+  const ast = p("| expr | means |\n|---|---|\n| `a \\| b` | a or b |\n| x \\| y | z |");
+  const t = ast[0];
+  assert.deepEqual(t.rows[0][0], [{ type: "code", text: "a | b" }]);
+  assert.deepEqual(cellText(t.rows[1]), ["x | y", "z"]);
+});
+
+test("short rows are padded, long rows are cut", () => {
+  const ast = p("| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 | 5 |\n|  | | |");
+  assert.deepEqual(ast[0].rows.map(cellText), [
+    ["1", "", ""],
+    ["1", "2", "3"],
+    ["", "", ""],
+  ]);
+});
+
+test("table ends at a blank line, a non-row line, or another block", () => {
+  let ast = p("| a |\n|---|\n| 1 |\n\n| not a table |");
+  assert.deepEqual(ast.map((b) => b.type), ["table", "para"]);
+  ast = p("| a |\n|---|\n| 1 |\nplain prose");
+  assert.deepEqual(ast.map((b) => b.type), ["table", "para"]);
+  ast = p("| a |\n|---|\n| 1 |\n# Heading");
+  assert.deepEqual(ast.map((b) => b.type), ["table", "heading"]);
+});
+
+test("stray pipes in prose are not tables", () => {
+  for (const src of [
+    "use a | b to pipe\nthen run it",
+    "a | b\n---", // header/delimiter cell counts differ
+    "a | b\n| - | x |",
+    "| a | b |\n| -- | -- | -- |",
+    "a|b\n\n---|---", // blank line between
+    "just | one | line",
+    "||\n||",
+    "Title\n-----",
+  ]) {
+    assert.ok(!p(src).some((b) => b.type === "table"), JSON.stringify(src));
+  }
+});
+
+test("table inside a list item and a quote", () => {
+  assert.equal(p("- item\n\n  | a |\n  |---|\n  | 1 |")[0].items[0][1].type, "table");
+  assert.equal(p("> | a |\n> |---|\n> | 1 |")[0].children[0].type, "table");
+});
+
+test("hostile table cells are text, links stay http(s)", () => {
+  const src =
+    '| <script>alert(1)</script> | [x](javascript:alert(1)) |\n|---|---|\n| <img src=x onerror=alert(1)> | <a href="javascript:alert(1)">y</a> |\n| [ok](https://e.com) | javascript:alert(1) |';
+  const ast = p(src);
+  const t = ast[0];
+  assert.equal(t.type, "table");
+  assert.deepEqual(cellText(t.head), ["<script>alert(1)</script>", "[x](javascript:alert(1))"]);
+  assert.deepEqual(cellText(t.rows[0]), ["<img src=x onerror=alert(1)>", '<a href="javascript:alert(1)">y</a>']);
+  assert.deepEqual(links(ast).map((l) => l.href), ["https://e.com/"]);
+});
+
+test("enormous tables are capped and stay fast", () => {
+  const cols = 64;
+  const head = "|" + " h |".repeat(cols);
+  const delim = "|" + "---|".repeat(cols);
+  const row = "|" + " **x** |".repeat(cols);
+  let t0 = performance.now();
+  let ast = p([head, delim, ...Array(5000).fill(row)].join("\n"));
+  assert.ok(performance.now() - t0 < 1500, "5000x64 table too slow");
+  assert.equal(ast[0].type, "table");
+  assert.equal(ast[0].align.length, cols);
+  assert.ok(ast[0].rows.length <= 500, "rows not capped");
+  // Too many columns: not a table, just text.
+  ast = p(["|" + " h |".repeat(200), "|" + "-|".repeat(200), "|" + " x |".repeat(200)].join("\n"));
+  assert.ok(!ast.some((b) => b.type === "table"));
+  // One very wide body row under a narrow header is cut to the header.
+  t0 = performance.now();
+  ast = p("| a | b |\n|---|---|\n" + "| x ".repeat(100_000) + "|");
+  assert.ok(performance.now() - t0 < 1500, "wide row too slow");
+  assert.equal(ast[0].rows[0].length, 2);
+});
+
+// ---------------------------------------------------------------- GFM inline extras
+
+test("strikethrough", () => {
+  const [para] = p("this is ~~gone~~ now");
+  assert.deepEqual(para.children.map((n) => n.type), ["text", "del", "text"]);
+  assert.equal(textOf(para.children[1].children), "gone");
+});
+
+test("strikethrough nests with bold and italic", () => {
+  let [para] = p("~~**bold** and *it*~~");
+  assert.equal(para.children[0].type, "del");
+  assert.deepEqual(para.children[0].children.map((n) => n.type), ["strong", "text", "em"]);
+  [para] = p("**~~both~~**");
+  assert.equal(para.children[0].type, "strong");
+  assert.equal(para.children[0].children[0].type, "del");
+});
+
+test("strikethrough inside table cells", () => {
+  const t = p("| a |\n|---|\n| ~~old~~ new |")[0];
+  assert.equal(t.rows[0][0][0].type, "del");
+});
+
+test("unmatched or single tildes stay literal", () => {
+  for (const src of ["takes ~5 min", "~one~", "~~open only", "a ~~ b ~~ c", "x ~~~three~~~", "x~y~z", "~~ spaced~~"]) {
+    const [para] = p(src);
+    assert.ok(!para.children.some((n) => n.type === "del"), src);
+    assert.equal(textOf(para.children), src);
+  }
+});
+
+test("tildes in inline code stay literal", () => {
+  const [para] = p("run `~~x~~` please");
+  assert.deepEqual(para.children[1], { type: "code", text: "~~x~~" });
+  assert.ok(!para.children.some((n) => n.type === "del"));
+});
+
+test("task list items", () => {
+  const ast = p("- [x] done\n- [ ] todo\n- [X] also done\n- plain\n- [y] not a task");
+  assert.deepEqual(ast[0].tasks, [true, false, true, null, null]);
+  assert.equal(textOf(ast[0].items[0]), "done");
+  assert.equal(textOf(ast[0].items[4]), "[y] not a task");
+  assert.deepEqual(p("1. [ ] first")[0].tasks, [false]);
+});
+
+test("bare and <angle> autolinks", () => {
+  const ast = p(
+    "see https://example.com/a?b=1, or (http://e.org/x_(y)) and <https://z.w/p>. Not: xhttps://no.pe, " +
+      "[x](javascript:alert(1)), https://, <javascript:alert(1)>",
+  );
+  assert.deepEqual(
+    links(ast).map((l) => [l.href, textOf(l.children)]),
+    [
+      ["https://example.com/a?b=1", "https://example.com/a?b=1"],
+      ["http://e.org/x_(y)", "http://e.org/x_(y)"],
+      ["https://z.w/p", "https://z.w/p"],
+    ],
+  );
+  assert.equal(textOf(ast[0].children).includes("[x](javascript:alert(1))"), true);
+});
+
+test("autolinks inside emphasis and link text", () => {
+  assert.equal(links(p("**https://e.com**"))[0].href, "https://e.com/");
+  // No link inside a link label.
+  const ast = p("[https://a.b](https://c.d)");
+  assert.equal(links(ast).length, 1);
+  assert.equal(links(ast)[0].href, "https://c.d/");
+});
+
 test("odd inputs do not throw", () => {
   for (const s of ["", "\n\n", "#", "```", "> ", "- ", "1.", "*", "**", "[", "[](", "[]()", "`", "\r\n\r\n", null, undefined]) {
     p(s);
@@ -228,6 +415,17 @@ test("large and pathological inputs stay fast", () => {
     links: "[x](https://e.com) ".repeat(n / 20),
     spaces: " ".repeat(n) + "#",
     lines: "a\n".repeat(n / 2),
+    pipes: "|".repeat(n),
+    pipeLines: "| a | b |\n".repeat(n / 10),
+    fakeDelims: "a|b\n-|-|-\n".repeat(n / 10),
+    tableRows: "|a|\n|-|\n" + "|x\n".repeat(n / 3),
+    tildes: "~~a ".repeat(n / 4),
+    tildeRuns: "~".repeat(n),
+    urls: "https://e.com/".repeat(n / 14),
+    urlParens: "https://e.com/" + ")".repeat(n),
+    badUrls: "http://%".repeat(n / 8),
+    angleUrls: "<https://".repeat(n / 9),
+    taskItems: "- [ ] x\n".repeat(n / 8),
   };
   for (const [name, s] of Object.entries(inputs)) {
     const t0 = performance.now();
