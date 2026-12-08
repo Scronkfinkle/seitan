@@ -52,11 +52,13 @@ type ReplayLimits struct {
 }
 
 var DefaultReplayLimits = ReplayLimits{
-	MaxTTL:        30 * 24 * time.Hour,
-	DefaultTTL:    7 * 24 * time.Hour,
-	MaxBytes:      8 << 20,
-	MaxReplays:    10_000,
-	MaxTotalBytes: 2 << 30,
+	MaxTTL:     30 * 24 * time.Hour,
+	DefaultTTL: 7 * 24 * time.Hour,
+	MaxBytes:   8 << 20,
+	MaxReplays: 10_000,
+	// Replays are held in memory as well as on disk, so keep this well
+	// below the process's memory budget alongside rooms' MaxTotalBytes.
+	MaxTotalBytes: 512 << 20,
 }
 
 func (l ReplayLimits) withDefaults() ReplayLimits {

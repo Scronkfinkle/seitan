@@ -72,7 +72,7 @@ Operators:
   seitan serve [--addr :8080] [--public-url https://seitan.chat] [--trust-proxy]
                [--allow-no-expiry] [--keep-closed]
                [--replay-dir DIR] [--replay-max-ttl 720h] [--allow-permanent-replays]
-               [--replay-max-bytes 8388608] [--no-replays]
+               [--replay-max-bytes 8388608] [--replay-max-total-bytes 536870912] [--no-replays]
 
 Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
 default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json),
@@ -499,10 +499,11 @@ func cmdServe(ctx context.Context, args []string) error {
 	permanentReplays := fs.Bool("allow-permanent-replays", false, "let clients publish replays that never expire")
 	replayMaxBytes := fs.Int("replay-max-bytes", server.DefaultReplayLimits.MaxBytes, "largest replay accepted (encoded ciphertext bytes)")
 	noReplays := fs.Bool("no-replays", false, "refuse new replays (existing ones stay readable)")
+	replayMaxTotal := fs.Int("replay-max-total-bytes", server.DefaultReplayLimits.MaxTotalBytes, "total size of all stored replays (they are also held in memory)")
 	parse(fs, args)
 
-	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 {
-		return errors.New("--replay-max-ttl and --replay-max-bytes must be positive")
+	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 || *replayMaxTotal <= 0 {
+		return errors.New("--replay-max-ttl, --replay-max-bytes and --replay-max-total-bytes must be positive")
 	}
 	public := *publicURL
 	if public == "" {
@@ -515,6 +516,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	replays.MaxTTL = *replayMaxTTL
 	replays.AllowPermanent = *permanentReplays
 	replays.MaxBytes = *replayMaxBytes
+	replays.MaxTotalBytes = *replayMaxTotal
 	replays.Disabled = *noReplays
 	s, err := server.New(server.Options{
 		Limits: limits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour,
