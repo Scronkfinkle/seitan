@@ -48,7 +48,7 @@ func (c *Conn) Snapshot(ctx context.Context, title string) (protocol.Snapshot, e
 			continue
 		}
 		snap.Messages = append(snap.Messages, protocol.SnapshotMessage{
-			Seq: m.Seq, From: m.From, Body: m.Body, At: m.At.UTC(), Notice: m.From == protocol.RelayNoticeFrom,
+			Seq: m.Seq, From: m.From, Body: m.Body, At: m.At.UTC(), Notice: m.From == protocol.RelayNoticeFrom, Tag: m.Tag,
 		})
 	}
 	if len(snap.Messages) == 0 {

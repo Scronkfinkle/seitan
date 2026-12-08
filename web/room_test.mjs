@@ -15,6 +15,7 @@ import {
   replayId,
   sealInvite,
   sealReplay,
+  senderTag,
 } from "./room.js";
 
 const v = JSON.parse(readFileSync(new URL("../testdata/vectors.json", import.meta.url)));
@@ -77,5 +78,10 @@ assert.deepEqual(await openReplay(v.replay_key, sealedReplay.ciphertext), jsSnap
 const rawSealed = await sealReplay(v.replay_key, new TextEncoder().encode(v.replay_plaintext));
 assert.equal(rawSealed.ciphertext.length, v.replay_ciphertext.length, "replay ciphertext length");
 writeFileSync(new URL("../testdata/js_replay.txt", import.meta.url), sealedReplay.ciphertext);
+
+// Sender tags in replay snapshots: same as Go.
+assert.equal(await senderTag(v.sender_tag_sid), v.sender_tag, "sender tag");
+assert.equal(await senderTag("abc"), "ba78", "sender tag known answer");
+assert.equal(await senderTag(""), "");
 
 console.log("ok  web/room.js matches Go vectors");

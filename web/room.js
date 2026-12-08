@@ -68,6 +68,15 @@ export async function hashToken(token) {
 }
 
 /**
+ * Short stable tag for a sender id (protocol.SenderTag): first 4 lowercase
+ * hex chars of SHA-256(sid as UTF-8); "" for no sid.
+ */
+export async function senderTag(sid) {
+  if (!sid) return "";
+  return (await hashToken(String(sid))).slice(0, 4);
+}
+
+/**
  * Close token for a room's close password (protocol.CloseToken):
  * base64url(PBKDF2-HMAC-SHA256(password, "seitan/v1/close:" + roomId, 210000, 32 bytes)).
  * The password never leaves the browser; the relay stores hashToken(closeToken).

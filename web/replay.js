@@ -86,7 +86,7 @@ function show(snapshot, expiresAt) {
     }
     log.append(
       messageElement(
-        { seq: m.seq, from: String(m.from ?? ""), body: String(m.body ?? ""), at: m.at, notice: m.notice === true },
+        { seq: m.seq, from: String(m.from ?? ""), body: String(m.body ?? ""), at: m.at, notice: m.notice === true, tag: m.tag },
         { formatTime: (d) => timeFmt.format(d) },
       ),
     );

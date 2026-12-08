@@ -137,6 +137,8 @@ func TestWriteVectors(t *testing.T) {
 	v["replay_id"] = rk.ID()
 	v["replay_plaintext"] = replayVectorPlaintext
 	v["replay_ciphertext"] = rct
+	v["sender_tag_sid"] = "s1-ünï"
+	v["sender_tag"] = SenderTag(v["sender_tag_sid"])
 	b, _ := json.MarshalIndent(v, "", "  ")
 	os.MkdirAll("../../testdata", 0o755)
 	if err := os.WriteFile("../../testdata/vectors.json", b, 0o644); err != nil {

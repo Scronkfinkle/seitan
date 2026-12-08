@@ -1,4 +1,4 @@
-import { api, deleteReplay, newSecret, newSenderId, openRoom } from "./room.js";
+import { api, deleteReplay, newSecret, newSenderId, openRoom, senderTag } from "./room.js";
 import { NOTICE_FROM, messageElement, relTime } from "./render.js";
 
 export { authorClass } from "./render.js";
@@ -176,6 +176,7 @@ async function enterRoom(secret) {
             body: String(env.body ?? ""),
             at: new Date(env.at || m.received_at).toISOString(),
             notice: env.from === NOTICE_FROM,
+            ...(env.sid ? { tag: await senderTag(env.sid) } : {}),
           });
         }
       }

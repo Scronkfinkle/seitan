@@ -96,6 +96,10 @@ func TestReplayPublishGetDelete(t *testing.T) {
 	if !snap.Messages[2].Notice || snap.Messages[0].Notice {
 		t.Fatal("notice flag")
 	}
+	// Sender tags: from the sender id, same sender same tag.
+	if snap.Messages[0].Tag != protocol.SenderTag(c.SenderID) || snap.Messages[3].Tag != snap.Messages[0].Tag || snap.Messages[1].Tag == snap.Messages[0].Tag {
+		t.Fatalf("tags: %q %q %q", snap.Messages[0].Tag, snap.Messages[1].Tag, snap.Messages[3].Tag)
+	}
 	// The relay holds only ciphertext: no message text, no key.
 	raw, _ := json.Marshal(resp)
 	_, k, _ := protocol.ParseReplayLink(rec.Link)

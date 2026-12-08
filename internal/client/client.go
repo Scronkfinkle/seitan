@@ -30,6 +30,9 @@ type Message struct {
 	Body string    `json:"body"`
 	At   time.Time `json:"at"`
 	Mine bool      `json:"mine,omitempty"`
+	// Tag is protocol.SenderTag of the sender id (used by replays; not
+	// shown or output yet).
+	Tag string `json:"-"`
 	// Err is set if the message could not be decrypted.
 	Err string `json:"error,omitempty"`
 }
@@ -199,7 +202,7 @@ func Decrypt(s Opener, senderID string, sms []protocol.StoredMessage) []Message 
 			out = append(out, Message{Seq: sm.Seq, At: sm.ReceivedAt, Err: err.Error()})
 			continue
 		}
-		out = append(out, Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Mine: env.SenderID == senderID})
+		out = append(out, Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Mine: env.SenderID == senderID, Tag: protocol.SenderTag(env.SenderID)})
 	}
 	return out
 }

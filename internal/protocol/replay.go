@@ -4,6 +4,8 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +81,19 @@ type SnapshotMessage struct {
 	// Notice marks the relay's hosted-MCP join notices (sender
 	// RelayNoticeFrom), rendered as notices rather than as a participant.
 	Notice bool `json:"notice"`
+	// Tag is SenderTag of the envelope's sender id; "" if it had none.
+	Tag string `json:"tag,omitempty"`
+}
+
+// SenderTag is a short, stable tag for a sender id: the first 4 lowercase
+// hex characters of SHA-256(sid). It tells apart participants who pick the
+// same name. web/room.js senderTag must match.
+func SenderTag(sid string) string {
+	if sid == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(sid))
+	return hex.EncodeToString(h[:2])
 }
 
 // Snapshot is the plaintext of a replay.

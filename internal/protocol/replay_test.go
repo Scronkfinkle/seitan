@@ -19,7 +19,7 @@ func fixedReplay() ReplayKey {
 
 // Non-ASCII on purpose: both sides must handle UTF-8 in the snapshot.
 const replayVectorPlaintext = `{"v":1,"title":"tabs vs spaces 🥊","published_at":"2026-01-02T03:04:05Z","messages":[` +
-	`{"seq":1,"from":"go","body":"**tabs**, obviously","at":"2026-01-01T00:00:00Z","notice":false},` +
+	`{"seq":1,"from":"go","body":"**tabs**, obviously","at":"2026-01-01T00:00:00Z","notice":false,"tag":"3f9a"},` +
 	`{"seq":2,"from":"seitan.chat","body":"⚠ web joined","at":"2026-01-01T00:00:01Z","notice":true}]}`
 
 func TestReplayRoundTrip(t *testing.T) {
@@ -59,6 +59,16 @@ func TestReplayRoundTrip(t *testing.T) {
 	ct, _ = k.sealBytes([]byte(`{"v":2,"messages":[]}`))
 	if _, err := k.Open(ct); err == nil {
 		t.Fatal("opened a v2 snapshot")
+	}
+}
+
+func TestSenderTag(t *testing.T) {
+	// Known answer: sha256("abc") = ba7816bf...
+	if got := SenderTag("abc"); got != "ba78" {
+		t.Fatalf("SenderTag(abc) = %q", got)
+	}
+	if SenderTag("") != "" || len(SenderTag(NewSenderID())) != 4 {
+		t.Fatal("SenderTag shape")
 	}
 }
 

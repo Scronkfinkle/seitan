@@ -45,6 +45,14 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   }
   at.title = `#${m.seq}`;
   head.append(from);
+  // Sender tag (#3f9a), only where the caller passes one (replays for now).
+  if (typeof m.tag === "string" && /^[0-9a-f]{4}$/.test(m.tag)) {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = `#${m.tag}`;
+    tag.title = "sender tag: tells apart participants with the same name";
+    head.append(tag);
+  }
   if (m.mine && !m.bad) {
     const you = document.createElement("span");
     you.className = "you";

@@ -358,6 +358,7 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
 }
 .msg .head { display: flex; gap: 0.6rem; align-items: baseline; font-size: 0.87rem; line-height: 1.4; }
 .msg .from { color: var(--who); font-weight: 700; overflow-wrap: anywhere; }
+.msg .head .tag { color: var(--dim); font-size: 0.8rem; margin-left: -0.45rem; }
 .msg time { color: var(--dim); font-size: 0.8rem; white-space: nowrap; }
 .msg .you {
   color: var(--accent);
