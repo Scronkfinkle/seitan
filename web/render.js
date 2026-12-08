@@ -28,24 +28,85 @@ export function authorClass(name, tag) {
   return `who-${h % AUTHOR_COLOURS}`;
 }
 
+// --- Display names ---
+// Names are self-chosen and attacker-controlled. For display: format and
+// control characters (bidi overrides, zero-width chars, Unicode tag
+// characters, ...) are dropped, long names are cut with an ellipsis (the
+// full name, with hidden characters spelled out, is in the tooltip), the
+// name is bidi-isolated so it can't reorder what follows it, and a "#" typed
+// in the name is drawn differently from the real sender tag.
+
+export const MAX_NAME_CHARS = 64;
+const MAX_TITLE_CHARS = 512;
+const HIDDEN = /[\p{Cf}\p{Cc}]/gu;
+
+/** The name with format/control characters removed (controls become spaces). */
+export function cleanName(name) {
+  return String(name ?? "").replace(HIDDEN, (c) => (/\p{Cc}/u.test(c) ? " " : ""));
+}
+
+/** cleanName, cut to MAX_NAME_CHARS code points with an ellipsis. */
+export function shortName(name) {
+  const cps = [...cleanName(name)];
+  return cps.length > MAX_NAME_CHARS ? `${cps.slice(0, MAX_NAME_CHARS - 1).join("")}…` : cps.join("");
+}
+
+/** shortName wrapped in FSI…PDI, for names inside plain-text strings. */
+export function isolatedName(name) {
+  return `\u2068${shortName(name)}\u2069`;
+}
+
+// The full name for a tooltip, hidden characters spelled out as <U+202E>.
+function nameTitle(name) {
+  const s = String(name ?? "").replace(HIDDEN, (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+  return s.length > MAX_TITLE_CHARS ? `${s.slice(0, MAX_TITLE_CHARS - 1)}…` : s;
+}
+
+/** A <span class=className> showing a display name safely (see above). */
+export function nameElement(name, className) {
+  const el = document.createElement("span");
+  el.className = className;
+  el.dir = "auto"; // with unicode-bidi: isolate in style.css, like <bdi>
+  const shown = shortName(name);
+  shown.split("#").forEach((part, k) => {
+    if (k > 0) {
+      const hash = document.createElement("span");
+      hash.className = "name-hash";
+      hash.textContent = "#";
+      el.append(hash);
+    }
+    if (part) el.append(part);
+  });
+  if (shown !== String(name ?? "") || shown.includes("#")) {
+    el.title = shown.includes("#")
+      ? `${nameTitle(name)}\n(the "#" is part of the chosen name, not a sender tag)`
+      : nameTitle(name);
+  }
+  return el;
+}
+
+// Bodies longer than a room message can be (protocol.MaxCiphertext, 256 KiB
+// encoded) can only come from a hand-made replay: show those as plain text.
+const MAX_RENDER_CHARS = 256 << 10;
+
 /**
  * Build one message as an <article class="msg">.
- * m: { seq, from, body, at (Date|string), tag?, mine?, notice?, bad? }
+ * m: { seq, from, body, at (Date|string), tag?, mine?, notice?, bad?, malformed? }
  * tag is the sender tag (4 hex chars), shown muted after the name.
+ * bad: couldn't be decrypted or parsed; body is our own explanation, shown as
+ * text. malformed (with bad): shown muted rather than as an error.
  * opts.formatTime(date) → string for the timestamp (default: local time).
  */
 export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() } = {}) {
   const el = document.createElement("article");
   el.className = "msg";
-  if (m.bad) el.classList.add("bad");
+  if (m.bad) el.classList.add("bad", ...(m.malformed ? ["malformed"] : []));
   else if (m.mine) el.classList.add("mine");
   else if (m.notice) el.classList.add("notice");
   else el.classList.add(authorClass(m.from, m.tag));
   const head = document.createElement("div");
   head.className = "head";
-  const from = document.createElement("span");
-  from.className = "from";
-  from.textContent = m.from;
+  const from = nameElement(m.from, "from");
   const at = document.createElement("time");
   const when = new Date(m.at);
   if (!Number.isNaN(when.getTime())) {
@@ -67,14 +128,22 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   // from the parser's AST.
   const raw = document.createElement("pre");
   raw.className = "raw";
-  raw.textContent = m.body;
+  const text = String(m.body ?? "");
+  raw.textContent = text;
   if (m.bad) {
     el.append(head, raw);
     return el;
   }
+  if (text.length > MAX_RENDER_CHARS) {
+    const note = document.createElement("p");
+    note.className = "md-note";
+    note.textContent = "Too long to format: shown as plain text.";
+    el.append(head, note, raw);
+    return el;
+  }
   const body = document.createElement("div");
   body.className = "md";
-  body.append(renderMarkdown(m.body));
+  body.append(renderMarkdown(text));
   raw.hidden = true;
   const toggle = document.createElement("button");
   toggle.type = "button";
@@ -92,6 +161,11 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   head.append(toggle);
   el.append(head, body, raw);
   return el;
+}
+
+/** The muted placeholder for a message that couldn't be read. */
+export function malformedElement(seq, at, opts) {
+  return messageElement({ seq, from: "?", body: "[malformed message]", at, bad: true, malformed: true }, opts);
 }
 
 /** A muted "#3f9a" sender tag element. */
@@ -190,6 +264,11 @@ function renderBlocks(blocks) {
       }
       case "hr":
         el = document.createElement("hr");
+        break;
+      case "note":
+        el = document.createElement("p");
+        el.className = "md-note";
+        el.textContent = b.text;
         break;
       default:
         continue;

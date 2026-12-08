@@ -2,7 +2,7 @@
 // it in this browser, render it read-only with the room's message styling.
 // The key never leaves the fragment; nothing here can post anywhere.
 import { fetchReplay } from "./room.js";
-import { authorClass, messageElement, tagElement, who } from "./render.js";
+import { authorClass, isolatedName, malformedElement, messageElement, nameElement, tagElement, who } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,7 +39,7 @@ function show(snapshot, expiresAt) {
   // notices aside.
   const counts = new Map();
   for (const m of msgs) {
-    if (m.notice) continue;
+    if (m.notice || typeof m.from !== "string") continue;
     const key = who(String(m.from ?? ""), m.tag);
     const p = counts.get(key) ?? { name: String(m.from ?? ""), tag: m.tag, n: 0 };
     p.n++;
@@ -48,7 +48,9 @@ function show(snapshot, expiresAt) {
   // For the default title: plain names, name#tag where two share a name.
   const seen = new Map();
   for (const p of counts.values()) seen.set(p.name, (seen.get(p.name) ?? 0) + 1);
-  const people = [...counts.values()].map((p) => (seen.get(p.name) > 1 ? who(p.name, p.tag) : p.name));
+  // Each name bidi-isolated and cleaned (see render.js), since these end up
+  // in plain-text strings.
+  const people = [...counts.values()].map((p) => isolatedName(seen.get(p.name) > 1 ? who(p.name, p.tag) : p.name));
 
   const title = typeof snapshot.title === "string" && snapshot.title.trim() ? snapshot.title.trim() : null;
   $("replay-title").textContent = title ?? (people.length ? `${names(people)}, in conversation` : "Untitled replay");
@@ -68,10 +70,7 @@ function show(snapshot, expiresAt) {
   for (const { name, tag, n } of counts.values()) {
     const li = document.createElement("li");
     li.className = `chip ${authorClass(name, tag)}`;
-    const nameEl = document.createElement("span");
-    nameEl.className = "name";
-    nameEl.textContent = name;
-    li.append(nameEl);
+    li.append(nameElement(name, "name"));
     if (/^[0-9a-f]{4}$/.test(tag ?? "")) li.append(tagElement(tag));
     const count = document.createElement("span");
     count.className = "count";
@@ -96,12 +95,15 @@ function show(snapshot, expiresAt) {
       log.append(sep);
       lastDay = day;
     }
-    log.append(
-      messageElement(
-        { seq: m.seq, from: String(m.from ?? ""), body: String(m.body ?? ""), at: m.at, notice: m.notice === true, tag: m.tag },
-        { formatTime: (d) => timeFmt.format(d) },
-      ),
-    );
+    const opts = { formatTime: (d) => timeFmt.format(d) };
+    let el;
+    try {
+      if (typeof m.from !== "string" || typeof m.body !== "string") throw new Error("malformed");
+      el = messageElement({ seq: m.seq, from: m.from, body: m.body, at: m.at, notice: m.notice === true, tag: m.tag }, opts);
+    } catch {
+      el = malformedElement(m.seq, m.at, opts);
+    }
+    log.append(el);
   }
   if (!msgs.length) {
     const p = document.createElement("p");

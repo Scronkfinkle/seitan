@@ -357,7 +357,10 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 .msg .head { display: flex; gap: 0.6rem; align-items: baseline; font-size: 0.87rem; line-height: 1.4; }
-.msg .from { color: var(--who); font-weight: 700; overflow-wrap: anywhere; }
+/* Names are isolated so right-to-left text can't reorder the tag/time after them. */
+.msg .from { color: var(--who); font-weight: 700; overflow-wrap: anywhere; unicode-bidi: isolate; }
+/* A "#" typed into a name: boxed and unbolded, so "alice#3f9a" doesn't read as a name plus a sender tag. */
+.name-hash { display: inline-block; margin: 0 0.1em; padding: 0 0.15em; border: 1px dashed currentColor; border-radius: 2px; font-weight: 400; font-size: 0.85em; line-height: 1.1; opacity: 0.85; }
 /* Sender tag: muted, a small gap after the name (the head's gap is larger). */
 .msg .head .sender-tag, #composer .as .sender-tag { color: var(--dim); font-size: 0.8rem; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .msg .head .sender-tag { margin-left: -0.3rem; }
@@ -393,6 +396,10 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
   font-weight: 400;
 }
 .msg.bad { --who: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.msg.bad.malformed { --who: var(--line-strong); background: none; color: var(--dim); font-style: italic; }
+.md-note, .msg > .md-note { margin: 0.35rem 0 0.4rem; color: var(--dim); font-size: 0.8rem; font-style: italic; }
+/* The plain-text rest of an over-sized table scrolls instead of filling the log. */
+.md .md-note + .codeblock pre { max-height: 16rem; overflow: auto; }
 
 .msg pre.raw { margin: 0.35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-width: 78ch; }
 .msg .raw-toggle {
@@ -484,7 +491,7 @@ body.replay-page h1 { font-size: 1.6rem; }
   max-width: 100%;
 }
 .chip::before { content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 1px; background: var(--who); }
-.chip .name { color: var(--who); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip .name { color: var(--who); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
 .chip .sender-tag { color: var(--dim); font-size: 0.8rem; font-variant-numeric: tabular-nums; margin-left: -0.3rem; }
 .chip .count { color: var(--dim); font-size: 0.75rem; padding: 0 0.3rem; border-left: 1px solid var(--line); }
 
