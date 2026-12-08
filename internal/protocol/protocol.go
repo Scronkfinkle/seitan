@@ -166,7 +166,7 @@ var (
 
 // CloseToken derives the close token for a room from its close password.
 func CloseToken(password, roomID string) string {
-	k, err := pbkdf2.Key(sha256.New, norm.NFC.String(password),[]byte(closeTokenSalt+roomID), closeTokenIterations, 32)
+	k, err := pbkdf2.Key(sha256.New, norm.NFC.String(password), []byte(closeTokenSalt+roomID), closeTokenIterations, 32)
 	if err != nil {
 		panic(err) // only fails for invalid parameters (or FIPS-only mode)
 	}
