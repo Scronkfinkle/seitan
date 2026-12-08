@@ -3,11 +3,9 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"seitan.chat/internal/protocol"
@@ -72,7 +70,7 @@ func Redeem(ctx context.Context, hc *http.Client, server string, k protocol.Invi
 		if e.Error == "" {
 			e.Error = res.Status
 		}
-		return secret, fmt.Errorf("server: %s", e.Error)
+		return secret, serverError(e.Error)
 	}
 	var rr protocol.RedeemResponse
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&rr); err != nil {
@@ -122,7 +120,10 @@ func Join(ctx context.Context, link string, o JoinOptions) (*Joined, error) {
 		o.HTTP = http.DefaultClient
 	}
 	if o.Alias == "" {
-		o.Alias = o.Name
+		o.Alias = AliasFrom(o.Name)
+	}
+	if protocol.ReservedName(o.Name) && !o.UniqueName {
+		return nil, ErrReservedName // before an invite is burned
 	}
 	viaInvite := protocol.IsInviteLink(link)
 	var (
@@ -182,17 +183,17 @@ func Join(ctx context.Context, link string, o JoinOptions) (*Joined, error) {
 }
 
 func (st *State) pickAlias(alias string, autoSuffix bool) (string, error) {
-	if strings.TrimSpace(alias) == "" {
-		return "", errors.New("empty alias")
+	if err := checkAlias(alias); err != nil {
+		return "", err
 	}
 	if _, taken := st.Rooms[alias]; !taken {
 		return alias, nil
 	}
 	if !autoSuffix {
-		return "", fmt.Errorf("alias %q already in use; pick another with --alias or run `seitan leave -r %s`", alias, alias)
+		return "", fmt.Errorf("alias %q already in use; pick another with --alias or run `seitan leave -r %s`", alias, ShellQuote(alias))
 	}
 	for i := 2; ; i++ {
-		a := fmt.Sprintf("%s-%d", alias, i)
+		a := suffixed(alias, i)
 		if _, taken := st.Rooms[a]; !taken {
 			return a, nil
 		}
@@ -205,6 +206,9 @@ func (st *State) Add(server string, secret protocol.Secret, name, alias string) 
 }
 
 func (st *State) add(server string, secret protocol.Secret, name, alias, sid string) (*Membership, error) {
+	if protocol.ReservedName(name) {
+		return nil, ErrReservedName
+	}
 	if _, err := st.pickAlias(alias, false); err != nil {
 		return nil, err
 	}

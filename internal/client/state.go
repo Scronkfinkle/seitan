@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync"
 	"time"
 
 	"seitan.chat/internal/protocol"
@@ -24,6 +25,73 @@ type Membership struct {
 	SenderID string    `json:"sender_id"` // random, identifies our own messages
 	Cursor   int64     `json:"cursor"`    // last seq consumed by read/wait
 	JoinedAt time.Time `json:"joined_at"`
+	// Posted are the seqs we posted (the last MaxPosted), so a message with
+	// our sender id that we didn't post is flagged as impersonation rather
+	// than shown as ours. PostedFloor is the highest seq dropped from the
+	// list: anything at or below it with our sender id is taken as ours.
+	Posted      []int64 `json:"posted,omitempty"`
+	PostedFloor int64   `json:"posted_floor,omitempty"`
+}
+
+// MaxPosted bounds Membership.Posted.
+const MaxPosted = 1000
+
+// postedSet is an in-memory copy of a membership's posted seqs, safe for
+// concurrent use.
+type postedSet struct {
+	mu    sync.Mutex
+	seqs  map[int64]bool
+	floor int64
+}
+
+func (m *Membership) postedSet() *postedSet {
+	p := &postedSet{seqs: make(map[int64]bool, len(m.Posted)), floor: m.PostedFloor}
+	for _, s := range m.Posted {
+		p.seqs[s] = true
+	}
+	return p
+}
+
+func (p *postedSet) has(seq int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seqs[seq] || p.floor > 0 && seq <= p.floor
+}
+
+func (p *postedSet) add(seq int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seqs == nil {
+		p.seqs = map[int64]bool{}
+	}
+	p.seqs[seq] = true
+}
+
+// addPosted appends seq to m.Posted, keeping the last MaxPosted.
+func (m *Membership) addPosted(seq int64) {
+	m.Posted = append(m.Posted, seq)
+	if over := len(m.Posted) - MaxPosted; over > 0 {
+		for _, s := range m.Posted[:over] {
+			m.PostedFloor = max(m.PostedFloor, s)
+		}
+		m.Posted = append([]int64(nil), m.Posted[over:]...)
+	}
+}
+
+// RecordPosted re-reads state and records that the membership `alias`, with
+// sender id sid, posted seq. A membership with another sender id (the alias
+// was left and rejoined meanwhile) is left alone.
+func RecordPosted(alias, sid string, seq int64) error {
+	st, err := LoadState()
+	if err != nil {
+		return err
+	}
+	m, ok := st.Rooms[alias]
+	if !ok || m.SenderID != sid {
+		return nil
+	}
+	m.addPosted(seq)
+	return st.Save()
 }
 
 func (m *Membership) Key() protocol.Secret {

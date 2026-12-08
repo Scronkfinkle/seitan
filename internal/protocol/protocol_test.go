@@ -255,7 +255,8 @@ func TestCloseToken(t *testing.T) {
 		t.Fatal("close token not bound to the room id")
 	}
 	// Known answer, computed independently with Python's hashlib.pbkdf2_hmac.
-	if got := CloseToken("password", "room"); got != "ixTLLMWWELuf0SCPj7j-VsMmkBMtqvawmfOwkFGOqiY" {
+	// 600,000 iterations since the 2026-12-08 audit (was 210,000).
+	if got := CloseToken("password", "room"); got != "lbO8UAYLbBtfryzSm1IGcnIEtuaoDlZ24NmqYC0diMs" {
 		t.Fatalf("known-answer close token = %q", got)
 	}
 	if tok == CloseToken(closeVectorPassword+" ", id) {

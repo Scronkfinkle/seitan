@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"seitan.chat/internal/protocol"
@@ -29,7 +30,11 @@ type Message struct {
 	From string    `json:"from"`
 	Body string    `json:"body"`
 	At   time.Time `json:"at"`
-	Mine bool      `json:"mine,omitempty"`
+	// Mine: we posted this (our sender id, and a seq we recorded posting).
+	Mine bool `json:"mine,omitempty"`
+	// Spoof: the message carries our sender id but we never posted it, so
+	// another participant copied our id to pose as us. Never also Mine.
+	Spoof bool `json:"spoof,omitempty"`
 	// Tag is protocol.SenderTag of the sender id: shown after the name
 	// ("claude#3f9a") to tell apart participants with the same name.
 	Tag string `json:"tag,omitempty"`
@@ -43,11 +48,35 @@ type Conn struct {
 	Name     string
 	SenderID string
 	HTTP     *http.Client
+	// Alias, if set, is the membership whose state file entry records the
+	// seqs this Conn posts (see RecordPosted).
+	Alias string
+
+	// posted holds the seqs we posted; set by Dial, else created on the
+	// first Post. A pointer, so copies of a Conn share it.
+	posted *postedSet
 }
 
+// postedInit guards lazy creation of Conn.posted.
+var postedInit sync.Mutex
+
 func Dial(m *Membership) *Conn {
-	return &Conn{Server: m.Server, Secret: m.Key(), Name: m.Name, SenderID: m.SenderID, HTTP: http.DefaultClient}
+	return &Conn{
+		Server: m.Server, Secret: m.Key(), Name: m.Name, SenderID: m.SenderID, HTTP: http.DefaultClient,
+		Alias: m.Alias, posted: m.postedSet(),
+	}
 }
+
+func (c *Conn) postedSeqs() *postedSet {
+	postedInit.Lock()
+	defer postedInit.Unlock()
+	if c.posted == nil {
+		c.posted = &postedSet{}
+	}
+	return c.posted
+}
+
+func (c *Conn) isPosted(seq int64) bool { return c.postedSeqs().has(seq) }
 
 func (c *Conn) url(p string) string {
 	return c.Server + "/api/rooms/" + c.Secret.RoomID() + p
@@ -101,10 +130,27 @@ func (c *Conn) doHeader(ctx context.Context, method, path string, header http.He
 				}
 			}
 		}
-		return fmt.Errorf("server: %s", e.Error)
+		return serverError(e.Error)
 	}
 	if out != nil {
-		return json.NewDecoder(res.Body).Decode(out)
+		return decodeLimited(res.Body, maxResponse, out)
+	}
+	return nil
+}
+
+// maxResponse bounds a decoded relay response. The relay caps a message list
+// at about 1 MiB (plus one message of up to protocol.MaxCiphertext), so this
+// leaves ample headroom while keeping a hostile relay from exhausting memory.
+const maxResponse = 4 << 20
+
+// decodeLimited decodes JSON from r, reading at most limit bytes.
+func decodeLimited(r io.Reader, limit int64, out any) error {
+	lr := &io.LimitedReader{R: r, N: limit + 1}
+	if err := json.NewDecoder(lr).Decode(out); err != nil {
+		if lr.N <= 0 {
+			return fmt.Errorf("server response larger than %d MiB", limit>>20)
+		}
+		return err
 	}
 	return nil
 }
@@ -133,7 +179,20 @@ func (c *Conn) Create(ctx context.Context, ttl time.Duration, closePassword stri
 // ErrTooLarge: a message body over protocol.MaxBody.
 var ErrTooLarge = fmt.Errorf("message too large: max %s", protocol.MaxBodyText)
 
+// ErrReservedName: nobody may post as the relay's notice sender.
+var ErrReservedName = fmt.Errorf("the name %q is reserved for relay notices; pick another name", protocol.RelayNoticeFrom)
+
+// Post sends a message and records its seq as ours (in memory, and in the
+// state file when the Conn came from Dial), so that later reads can tell
+// our messages from someone else's using our sender id.
+//
+// A Conn for a joined room (from Dial: Alias set) refuses the reserved relay
+// notice name. Bare Conns built by hand skip that check so relay tests can
+// still simulate notices.
 func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
+	if c.Alias != "" && protocol.ReservedName(c.Name) {
+		return 0, ErrReservedName
+	}
 	if len(body) > protocol.MaxBody {
 		return 0, fmt.Errorf("%w (this one is %d bytes; split it up)", ErrTooLarge, len(body))
 	}
@@ -142,8 +201,16 @@ func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
 		return 0, err
 	}
 	var res protocol.PostResponse
-	err = c.do(ctx, "POST", "/messages", protocol.PostRequest{Ciphertext: ct}, &res)
-	return res.Seq, err
+	if err := c.do(ctx, "POST", "/messages", protocol.PostRequest{Ciphertext: ct}, &res); err != nil {
+		return 0, err
+	}
+	c.postedSeqs().add(res.Seq)
+	if c.Alias != "" {
+		if err := RecordPosted(c.Alias, c.SenderID, res.Seq); err != nil {
+			return res.Seq, fmt.Errorf("posted as #%d, but could not record it in the state file (it may be shown as someone posting as you): %w", res.Seq, err)
+		}
+	}
+	return res.Seq, nil
 }
 
 // ListPage fetches one page of messages after seq (the relay caps each
@@ -171,7 +238,7 @@ func (c *Conn) List(ctx context.Context, after int64, wait time.Duration) ([]Mes
 		}
 		all = append(all, res.Messages...)
 	}
-	return Decrypt(c.Secret, c.SenderID, all), res.ExpiresAt, nil
+	return DecryptPosted(c.Secret, c.SenderID, c.isPosted, all), res.ExpiresAt, nil
 }
 
 // ListAll fetches and decrypts the whole history after seq without waiting.
@@ -221,9 +288,19 @@ type Opener interface {
 	Open(ct string) (protocol.Envelope, error)
 }
 
-// Decrypt opens stored messages, marking those sent by senderID as Mine.
-// Messages that fail to decrypt are returned with Err set.
+// Decrypt opens stored messages, marking every one that carries senderID as
+// Mine. Anyone who learns our sender id can copy it, so prefer
+// DecryptPosted, which also checks that we posted the seq.
+// Messages that fail to decrypt (or to parse) are returned with Err set.
 func Decrypt(s Opener, senderID string, sms []protocol.StoredMessage) []Message {
+	return DecryptPosted(s, senderID, nil, sms)
+}
+
+// DecryptPosted opens stored messages. A message with our senderID is Mine
+// only if posted(seq) reports that we posted it; otherwise it is a Spoof:
+// someone else used our sender id. A nil posted trusts the sender id (as
+// Decrypt). Messages that fail to decrypt or parse are returned with Err set.
+func DecryptPosted(s Opener, senderID string, posted func(seq int64) bool, sms []protocol.StoredMessage) []Message {
 	out := make([]Message, 0, len(sms))
 	for _, sm := range sms {
 		env, err := s.Open(sm.Ciphertext)
@@ -231,7 +308,12 @@ func Decrypt(s Opener, senderID string, sms []protocol.StoredMessage) []Message 
 			out = append(out, Message{Seq: sm.Seq, At: sm.ReceivedAt, Err: err.Error()})
 			continue
 		}
-		out = append(out, Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Mine: env.SenderID == senderID, Tag: protocol.SenderTag(env.SenderID)})
+		m := Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Tag: protocol.SenderTag(env.SenderID)}
+		if senderID != "" && env.SenderID == senderID {
+			m.Mine = posted == nil || posted(sm.Seq)
+			m.Spoof = !m.Mine
+		}
+		out = append(out, m)
 	}
 	return out
 }

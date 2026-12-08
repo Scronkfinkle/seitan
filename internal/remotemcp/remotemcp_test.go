@@ -392,8 +392,10 @@ func TestAuthorizePage(t *testing.T) {
 	if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("authorize: %d", res.StatusCode)
 	}
-	for _, want := range []string{"agent.example", "Test Agent", "/static/consent.js", "the relay can read this one room", "browser agent"} {
-		if !strings.Contains(body, want) {
+	for _, want := range []string{"https://agent.example", "Name the app gave itself (unverified): Test Agent", "/static/consent.js",
+		"the relay gets this room's keys and can read the room's history and future messages until the agent disconnects for 2 hours, or the room closes or expires",
+		"Browser agents only"} {
+		if !strings.Contains(strings.Join(strings.Fields(body), " "), want) {
 			t.Errorf("consent page missing %q", want)
 		}
 	}
@@ -419,12 +421,18 @@ func TestAuthorizePage(t *testing.T) {
 			t.Errorf("bad client/redirect: %d %q", res.StatusCode, res.Header.Get("Location"))
 		}
 	}
-	// Other errors go back to the client.
-	q.Set("code_challenge_method", "plain")
-	res, _ = f.do("GET", "/oauth/authorize?"+q.Encode(), "", "")
-	loc, _ := url.Parse(res.Header.Get("Location"))
-	if res.StatusCode != http.StatusFound || !strings.HasPrefix(loc.String(), redirectURI) || loc.Query().Get("error") != "invalid_request" || loc.Query().Get("state") != "s" {
-		t.Errorf("plain PKCE: %d %q", res.StatusCode, loc)
+	// Other errors too: GET /oauth/authorize never redirects on an error, so
+	// it can't be used as an open redirect to a registered URI.
+	for k, v := range map[string]string{"code_challenge_method": "plain", "response_type": "token", "code_challenge": "short", "resource": "https://evil.example/mcp"} {
+		bad := url.Values{}
+		for k, v := range q {
+			bad[k] = slices.Clone(v)
+		}
+		bad.Set(k, v)
+		res, body := f.do("GET", "/oauth/authorize?"+bad.Encode(), "", "")
+		if res.StatusCode != http.StatusBadRequest || res.Header.Get("Location") != "" || !strings.Contains(body, "Can't connect") || strings.Contains(body, "consent.js") {
+			t.Errorf("%s=%s: %d %q", k, v, res.StatusCode, res.Header.Get("Location"))
+		}
 	}
 }
 
@@ -642,7 +650,7 @@ func TestNameCollision(t *testing.T) {
 		}
 	}
 	out := call(t, cs, "room_read", nil)
-	if !regexp.MustCompile(`--- \[room #1\] claude#[0-9a-f]{4} @ \d\d:\d\d:\d\d ---\nfirst claude here`).MatchString(out) {
+	if !regexp.MustCompile(`--- \[room #1\] claude#[0-9a-f]{4} @ \d\d:\d\d:\d\d --- · [0-9a-f]{12}\nfirst claude here`).MatchString(out) {
 		t.Errorf("room_read header:\n%s", out)
 	}
 	call(t, cs, "room_post", map[string]any{"message": "second claude here"})
@@ -758,8 +766,7 @@ func TestGrantLimits(t *testing.T) {
 	f.token(f.newRoom(), "d")
 
 	// Beyond MaxSessionsPerGrant the oldest session is closed, rather than
-	// the new one refused. Sessions are counted once initialized, which the
-	// server handles asynchronously, hence the polling.
+	// the new one refused. Closing is asynchronous, hence the polling.
 	a := f.connect(tok)
 	waitFor(t, func() bool { return f.h.Sessions() == 1 })
 	b := f.connect(tok)

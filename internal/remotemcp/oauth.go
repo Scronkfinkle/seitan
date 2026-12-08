@@ -25,13 +25,13 @@ import (
 	"html/template"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
 	"seitan.chat/internal/client"
@@ -43,8 +43,8 @@ const (
 	// CodeLifetime is how long an authorization code can be exchanged.
 	CodeLifetime = 60 * time.Second
 
-	maxRedirectURIs  = 5
-	maxRedirectLen   = 2000
+	maxRedirectURIs  = 3
+	maxRedirectLen   = 512
 	maxClientNameLen = 80
 	maxStateLen      = 1000
 	maxNameLen       = 40
@@ -72,6 +72,9 @@ type oauthClient struct {
 	name         string
 	redirectURIs []string
 	lastUsed     time.Time
+	// used is set once a token was issued to the client; registrations that
+	// never got one are evicted first.
+	used bool
 }
 
 // pendingCode is an issued, not yet exchanged authorization code.
@@ -163,7 +166,7 @@ func (h *Handler) authServerMetadata(w http.ResponseWriter, r *http.Request) {
 // --- dynamic client registration (RFC 7591) ---
 
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
-	if !h.regLimit.Allow(h.opts.ClientIP(r)) {
+	if !h.regLimit.Allow(ipKey(h.opts.ClientIP(r))) {
 		writeOAuthErr(w, http.StatusTooManyRequests, newErr("temporarily_unavailable", "too many registrations from this address, try later"))
 		return
 	}
@@ -209,11 +212,19 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// checkRedirectURI allows https URLs, and http only on loopback hosts.
+// checkRedirectURI allows https URLs, and http only on loopback hosts. Hosts
+// must be plain ASCII (no IDNs, which can imitate other hosts on the consent
+// page; punycode xn-- names are fine, as they show as such).
 func checkRedirectURI(s string) error {
+	if len(s) > maxRedirectLen {
+		return fmt.Errorf("redirect_uris must be at most %d bytes", maxRedirectLen)
+	}
 	u, err := url.Parse(s)
-	if err != nil || len(s) > maxRedirectLen || !u.IsAbs() || u.Host == "" || u.Opaque != "" {
+	if err != nil || !u.IsAbs() || u.Host == "" || u.Opaque != "" {
 		return errors.New("redirect_uris must be absolute URLs")
+	}
+	if !asciiHost(u.Hostname()) {
+		return errors.New("redirect_uris must have an ASCII host name (use punycode for internationalised names)")
 	}
 	if u.Fragment != "" || strings.Contains(s, "#") {
 		return errors.New("redirect_uris must not contain a fragment")
@@ -233,14 +244,30 @@ func checkRedirectURI(s string) error {
 	return errors.New("redirect_uris must use https (http only for localhost or 127.0.0.1)")
 }
 
+// asciiHost reports whether a URL host name is a plain ASCII DNS name or IP
+// literal.
+func asciiHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for _, c := range host {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-.:", c)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handler) addClient(c *oauthClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.clients) >= h.opts.MaxClients {
-		// Evict the least recently used registration.
+		// Evict the least recently used registration that never got a
+		// token, or failing that the least recently used one.
 		var oldest *oauthClient
 		for _, o := range h.clients {
-			if oldest == nil || o.lastUsed.Before(oldest.lastUsed) {
+			if oldest == nil || (oldest.used && !o.used) ||
+				(oldest.used == o.used && o.lastUsed.Before(oldest.lastUsed)) {
 				oldest = o
 			}
 		}
@@ -265,9 +292,13 @@ func (h *Handler) client(id string) *oauthClient {
 var consentPage = template.Must(template.ParseFS(web.FS, "consent.html"))
 
 type consentData struct {
-	ClientName   string
-	RedirectHost string
-	Error        string
+	// ClientName is the name the client registered itself with: unverified.
+	ClientName string
+	// RedirectOrigin is where the user is sent back: scheme://host[:port].
+	RedirectOrigin string
+	// IdleFor is how long the agent must stay away before its grant ends.
+	IdleFor string
+	Error   string
 }
 
 func renderConsent(w http.ResponseWriter, status int, d consentData) {
@@ -303,7 +334,8 @@ func (h *Handler) checkClient(req authRequest) (*oauthClient, *oauthErr) {
 }
 
 // checkParams validates the rest of an authorization request. Failures are
-// reported to the client via the redirect URI.
+// shown on the consent page (GET) or returned as JSON (approve): never
+// redirected, so /oauth/authorize can't be used as an open redirect.
 func (h *Handler) checkParams(req authRequest) *oauthErr {
 	switch {
 	case req.ResponseType != "code":
@@ -372,11 +404,14 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if oe := h.checkParams(req); oe != nil {
-		http.Redirect(w, r, h.redirectURL(req.RedirectURI, errorParams(oe, req.State)), http.StatusFound)
+		renderConsent(w, http.StatusBadRequest, consentData{Error: "Invalid sign-in request from the agent (" + oe.Code + "): " + oe.Description + "."})
 		return
 	}
 	ru, _ := url.Parse(req.RedirectURI)
-	renderConsent(w, http.StatusOK, consentData{ClientName: c.name, RedirectHost: ru.Host})
+	renderConsent(w, http.StatusOK, consentData{
+		ClientName: c.name, RedirectOrigin: ru.Scheme + "://" + ru.Host,
+		IdleFor: humanDuration(h.opts.GrantIdleTimeout),
+	})
 }
 
 // approveRequest is what the consent page posts: the authorization request
@@ -401,7 +436,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 		writeOAuthErr(w, http.StatusUnsupportedMediaType, newErr("invalid_request", "Content-Type must be application/json"))
 		return
 	}
-	if !h.approveLimit.Allow(h.opts.ClientIP(r)) {
+	if !h.approveLimit.Allow(ipKey(h.opts.ClientIP(r))) {
 		writeOAuthErr(w, http.StatusTooManyRequests, newErr("temporarily_unavailable", "too many attempts from this address, try again later"))
 		return
 	}
@@ -428,7 +463,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 		writeOAuthErr(w, http.StatusBadRequest, newErr("invalid_request", err.Error()))
 		return
 	}
-	if oe := h.checkRoom(keys); oe != nil {
+	if oe := h.checkRoom(keys, req.ClientID); oe != nil {
 		writeOAuthErr(w, http.StatusBadRequest, oe)
 		return
 	}
@@ -449,32 +484,55 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkRoom verifies that the keys open a live room with room for another
-// hosted connection.
-func (h *Handler) checkRoom(k protocol.Keys) *oauthErr {
-	resp, err := h.store.List(k.RoomID, k.AccessToken, 0, 0, nil)
+// hosted connection from this client (one of its own may be replaced).
+func (h *Handler) checkRoom(k protocol.Keys, clientID string) *oauthErr {
+	// The relay can't verify the message key without the secret, but it can
+	// check that it opens the room's recent messages, if there are any. An
+	// empty room is checked again when the grant first posts (announce).
+	var recent []protocol.StoredMessage
+	resp, err := listPages(h.store, k, 0, 0, nil, func(page []protocol.StoredMessage) {
+		recent = append(recent, page...)
+		recent = recent[max(0, len(recent)-keyCheckMessages):]
+	})
 	switch {
 	case errors.Is(err, protocol.ErrRoomClosed), err == nil && resp.Closed:
 		return newErr("invalid_request", "This room was closed by a participant.")
 	case err != nil:
 		return newErr("invalid_request", "Room not found on this relay: it expired, was closed, or the link is wrong.")
 	}
-	// The relay can't verify the message key without the secret, but it can
-	// check that it opens the room's recent messages, if there are any.
-	msgs := resp.Messages[max(0, len(resp.Messages)-keyCheckMessages):]
-	ok := len(msgs) == 0
-	for _, m := range msgs {
-		if _, err := k.Open(m.Ciphertext); err == nil {
-			ok = true
-			break
-		}
-	}
-	if !ok {
+	if !keyOpensAny(k, recent) {
 		return newErr("invalid_request", "The message key does not match this room.")
 	}
-	if h.grantsInRoom(k.RoomID) >= h.opts.MaxGrantsPerRoom {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.grantToReplace(k.RoomID, clientID) == nil && h.roomGrants(k.RoomID) >= h.opts.MaxGrantsPerRoom {
 		return newErr("temporarily_unavailable", "This room has too many hosted MCP connections.")
 	}
 	return nil
+}
+
+// roomGrants counts live grants in a room. Under h.mu.
+func (h *Handler) roomGrants(roomID string) int {
+	n := 0
+	for _, g := range h.grants {
+		if g.keys.RoomID == roomID {
+			n++
+		}
+	}
+	return n
+}
+
+// grantToReplace is the least recently used grant of clientID, in roomID if
+// that is not empty. Under h.mu.
+func (h *Handler) grantToReplace(roomID, clientID string) *grant {
+	var lru *grant
+	for _, g := range h.grants {
+		if g.clientID == clientID && (roomID == "" || g.keys.RoomID == roomID) &&
+			(lru == nil || g.lastUsed.Before(lru.lastUsed)) {
+			lru = g
+		}
+	}
+	return lru
 }
 
 // --- token endpoint ---
@@ -536,6 +594,11 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
 		writeOAuthErr(w, http.StatusBadRequest, oe)
 		return
 	}
+	h.mu.Lock()
+	if c := h.clients[pc.clientID]; c != nil {
+		c.used, c.lastUsed = true, time.Now()
+	}
+	h.mu.Unlock()
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: tok,
 		TokenType:   "Bearer",
@@ -544,45 +607,77 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
 }
 
 // issue turns an exchanged code into a grant and returns its bearer token.
-// The token expires with the room (capped at MaxTokenLifetime).
+// The token expires with the room (capped at MaxTokenLifetime), or earlier
+// when idle (see Sweep). At the per-room or global grant cap, the least
+// recently used grant of the same client makes way; otherwise it is refused.
 func (h *Handler) issue(pc *pendingCode) (string, *grant, *oauthErr) {
-	resp, err := h.store.List(pc.keys.RoomID, pc.keys.AccessToken, 0, 0, nil)
+	// If another participant already goes by the chosen name, post as
+	// name-2, name-3, … instead (the tag tells apart later namesakes). The
+	// relay's own notice name is reserved.
+	sid := protocol.NewSenderID()
+	var seen []client.Message
+	var recent []protocol.StoredMessage
+	resp, err := listPages(h.store, pc.keys, 0, 0, nil, func(page []protocol.StoredMessage) {
+		for _, m := range client.Decrypt(pc.keys, sid, page) {
+			m.Body = "" // only names are needed
+			seen = append(seen, m)
+		}
+		recent = append(recent, page...)
+		recent = recent[max(0, len(recent)-keyCheckMessages):]
+	})
 	if err != nil || resp.Closed {
 		return "", nil, newErr("invalid_grant", "the room is no longer available")
 	}
-	// If another participant already goes by the chosen name, post as
-	// name-2, name-3, … instead (the tag tells apart later namesakes).
-	sid := protocol.NewSenderID()
-	name := client.FreeName(pc.name, client.Decrypt(pc.keys, sid, resp.Messages))
+	if !keyOpensAny(pc.keys, recent) {
+		return "", nil, newErr("invalid_grant", "the message key does not match this room")
+	}
+	name := pc.name
+	if reservedName(name) {
+		name = DefaultName
+	}
+	name = client.FreeName(name, seen)
 	renamedFrom := ""
 	if name != pc.name {
 		renamedFrom = pc.name
 	}
-	expires := time.Now().Add(h.opts.MaxTokenLifetime)
+	now := time.Now()
+	expires := now.Add(h.opts.MaxTokenLifetime)
 	if !resp.NeverExpires && resp.ExpiresAt.Before(expires) {
 		expires = resp.ExpiresAt
 	}
 	g := &grant{
 		id:          randomToken(),
+		clientID:    pc.clientID,
 		keys:        pc.keys,
 		name:        name,
 		renamedFrom: renamedFrom,
 		sid:         sid,
 		noticeID:    protocol.NewSenderID(),
 		expires:     expires,
-		sessions:    map[*mcp.ServerSession]time.Time{},
+		sessions:    map[string]*session{},
+		lastUsed:    now,
+		keyVerified: len(recent) > 0,
 	}
 	tok := randomToken()
+	var closing []*session
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	n := 0
-	for _, o := range h.grants {
-		if o.keys.RoomID == g.keys.RoomID {
-			n++
+	defer func() {
+		h.mu.Unlock()
+		closeLater(closing)
+	}()
+	if h.roomGrants(g.keys.RoomID) >= h.opts.MaxGrantsPerRoom {
+		old := h.grantToReplace(g.keys.RoomID, g.clientID)
+		if old == nil {
+			return "", nil, newErr("invalid_grant", "too many hosted MCP connections in this room")
 		}
+		closing = append(closing, h.revokeLocked(old)...)
 	}
-	if len(h.grants) >= h.opts.MaxGrants || n >= h.opts.MaxGrantsPerRoom {
-		return "", nil, newErr("invalid_grant", "too many hosted MCP connections, try again later")
+	if len(h.grants) >= h.opts.MaxGrants {
+		old := h.grantToReplace("", g.clientID)
+		if old == nil {
+			return "", nil, newErr("invalid_grant", "too many hosted MCP connections, try again later")
+		}
+		closing = append(closing, h.revokeLocked(old)...)
 	}
 	g.tokenHash = hashString(tok)
 	h.grants[g.tokenHash] = g
@@ -596,13 +691,19 @@ func (h *Handler) issue(pc *pendingCode) (string, *grant, *oauthErr) {
 // so the platform runs the authorization flow again.
 func (h *Handler) verify(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	th := hashString(token)
+	now := time.Now()
 	h.mu.Lock()
 	g := h.grants[th]
+	idle := false
+	if g != nil {
+		idle = now.Sub(g.lastUsed) > h.opts.GrantIdleTimeout
+		g.lastUsed = now
+	}
 	h.mu.Unlock()
 	if g == nil {
 		return nil, auth.ErrInvalidToken
 	}
-	if time.Now().After(g.expires) {
+	if idle || now.After(g.expires) {
 		h.revoke(g)
 		return nil, auth.ErrInvalidToken
 	}
@@ -635,10 +736,13 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// cleanText strips control characters and trims to n runes.
+// cleanText strips control and format characters (bidi overrides and
+// isolates, zero-width characters, tag characters), line and paragraph
+// separators, and variation selectors, then trims to n runes.
 func cleanText(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.In(r, unicode.Zl, unicode.Zp) ||
+			unicode.Is(unicode.Variation_Selector, r) {
 			return -1
 		}
 		return r
@@ -648,6 +752,36 @@ func cleanText(s string, n int) string {
 		s = strings.TrimSpace(string(r[:n]))
 	}
 	return s
+}
+
+// reservedName reports whether a display name would pass for the relay's
+// own notices ("seitan.chat", any case, punctuation or spacing).
+func reservedName(s string) bool {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String() == strings.ReplaceAll(NoticeFrom, ".", "")
+}
+
+// ipKey is the rate-limit key for a client address: IPv4 as is, IPv6 by
+// its /64 (one customer's allocation). Anything unparseable is used as is.
+func ipKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.WithZone("").Unmap()
+	if a.Is4() {
+		return a.String()
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }
 
 func displayName(s string) string {

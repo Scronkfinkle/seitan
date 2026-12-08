@@ -21,6 +21,7 @@ import (
 	"seitan.chat/internal/client"
 	"seitan.chat/internal/mcpserver"
 	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/remotemcp"
 	"seitan.chat/internal/server"
 )
 
@@ -161,30 +162,38 @@ func load(alias string) (*client.State, *client.Membership, error) {
 	return st, m, err
 }
 
-func defaultName() string {
-	if u := os.Getenv("USER"); u != "" {
-		return u
-	}
-	return "agent"
-}
+// defaultName is the display name when --as is omitted. Deliberately not
+// $USER: that would tell the room the operator's OS username.
+const defaultName = "claude"
 
 func cmdNew(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("new", flag.ExitOnError)
 	srv := fs.String("server", envOr("SEITAN_SERVER", "https://seitan.chat"), "relay server URL")
 	ttlFlag := fs.String("ttl", "24h", `room lifetime: a duration (8h), days (3d), or "never" if the server allows it`)
-	name := fs.String("as", defaultName(), "your display name in the room")
+	name := fs.String("as", defaultName, "your display name in the room")
 	alias := fs.String("alias", "", "local alias (default: --as)")
 	permanent := fs.Bool("link", false, "print the permanent room link instead of a single-use invite")
 	protect := fs.Bool("close-password", false, "require a close password to close the room (read from $"+closePasswordEnv+", else asked for on the terminal)")
 	parse(fs, args)
 	if *alias == "" {
-		*alias = *name
+		*alias = client.AliasFrom(*name)
+	} else if !client.ValidAlias(*alias) {
+		return fmt.Errorf("invalid --alias %q: use 1-32 letters, digits, '.', '_' or '-'", *alias)
+	}
+	if protocol.ReservedName(*name) {
+		return client.ErrReservedName
+	}
+	if err := protocol.CheckRelayURL(*srv); err != nil {
+		return err
 	}
 	var closePW string
 	if *protect {
 		pw, err := closePassword(ctx, true)
 		if err != nil {
 			return fmt.Errorf("close password: %w", err)
+		}
+		if err := protocol.CheckClosePassword(pw); err != nil {
+			return err
 		}
 		closePW = pw
 	}
@@ -239,7 +248,7 @@ func inviteExpiry(inv protocol.InviteInfo) string {
 
 func cmdJoin(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
-	name := fs.String("as", defaultName(), "your display name in the room")
+	name := fs.String("as", defaultName, "your display name in the room")
 	alias := fs.String("alias", "", "local alias (default: --as)")
 	pos := parse(fs, args)
 	if len(pos) != 1 {
@@ -307,9 +316,23 @@ func cmdInvites(ctx context.Context, args []string) error {
 		case inv.Used > 0:
 			status = fmt.Sprintf("used %dx, %d left", inv.Used, inv.UsesLeft)
 		}
-		fmt.Printf("%s…  %-24s expires %s\n", inv.InviteID[:8], status, inv.ExpiresAt.Local().Format(time.DateTime))
+		fmt.Printf("%s  %-24s expires %s\n", shortID(inv.InviteID), status, inv.ExpiresAt.Local().Format(time.DateTime))
 	}
 	return nil
+}
+
+// shortID abbreviates an id sent by the relay for display, whatever its
+// length or content.
+func shortID(id string) string {
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return strings.Map(func(r rune) rune {
+		if r < '0' || r > 'z' {
+			return '?'
+		}
+		return r
+	}, id) + "…"
 }
 
 func cmdList(ctx context.Context, args []string) error {
@@ -461,7 +484,7 @@ func cmdWait(ctx context.Context, args []string) error {
 	}
 	others := client.Others(msgs)
 	if len(others) == 0 {
-		fmt.Fprintf(os.Stderr, "no reply in %s after %s; run `seitan wait` again to keep waiting\n", m.Alias, *timeout)
+		fmt.Fprintf(os.Stderr, "no reply in %s after %s; run `seitan wait -r %s` again to keep waiting\n", m.Alias, *timeout, client.ShellQuote(m.Alias))
 		return exitCode(2)
 	}
 	return printMsgs(m.Alias, others, *asJSON)
@@ -472,7 +495,12 @@ func printMsgs(alias string, msgs []client.Message, asJSON bool) error {
 		if msgs == nil {
 			msgs = []client.Message{}
 		}
-		return json.NewEncoder(os.Stdout).Encode(msgs)
+		b, err := json.Marshal(msgs)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(append(client.EscapeJSON(b), '\n'))
+		return err
 	}
 	if len(msgs) == 0 {
 		fmt.Fprintln(os.Stderr, "no unread messages")
@@ -512,8 +540,12 @@ func cmdServe(ctx context.Context, args []string) error {
 	postBytes := fs.Int("post-bytes-per-hour", server.DefaultPostBytesPerHour, "ciphertext bytes each client IP may post per hour, across all rooms")
 	listsPerIP := fs.Int("lists-per-ip", server.DefaultListsPerIP, "simultaneous message reads/long-polls per client IP")
 	waitersPerRoom := fs.Int("waiters-per-room", server.DefaultLimits.MaxWaitersPerRoom, "simultaneous long-polls per room")
+	hostedIdle := fs.Duration("hosted-idle-revoke", remotemcp.DefaultGrantIdleTimeout, "revoke a hosted-MCP agent's access (the relay forgets the room's keys) after this long without requests")
 	parse(fs, args)
 
+	if *hostedIdle <= 0 {
+		return errors.New("--hosted-idle-revoke must be positive")
+	}
 	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 || *replayMaxTotal <= 0 {
 		return errors.New("--replay-max-ttl, --replay-max-bytes and --replay-max-total-bytes must be positive")
 	}
@@ -542,6 +574,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		Replays: replays, ReplayDir: *replayDir,
 		IPv6Prefix: *ipv6Prefix, PostsPerSecond: *postsPerSec, PostBurst: *postBurst,
 		PostBytesPerHour: *postBytes, ListsPerIP: *listsPerIP,
+		Remote: remotemcp.Options{GrantIdleTimeout: *hostedIdle},
 	})
 	if err != nil {
 		return err

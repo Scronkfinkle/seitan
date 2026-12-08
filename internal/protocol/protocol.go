@@ -31,6 +31,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -62,7 +65,7 @@ func NewSecret() (Secret, error) {
 
 func ParseSecret(s string) (Secret, error) {
 	var out Secret
-	raw, err := b64.DecodeString(s)
+	raw, err := decodeB64(s)
 	if err != nil || len(raw) != SecretSize {
 		return out, errors.New("invalid room secret")
 	}
@@ -108,13 +111,13 @@ type Keys struct {
 // deriveKeys: the room id, the access token, and the base64url message key.
 func ParseKeys(roomID, accessToken, messageKey string) (Keys, error) {
 	var k Keys
-	if id, err := b64.DecodeString(roomID); err != nil || len(id) != 16 {
+	if id, err := decodeB64(roomID); err != nil || len(id) != 16 {
 		return k, errors.New("invalid room id")
 	}
-	if tok, err := b64.DecodeString(accessToken); err != nil || len(tok) != 32 {
+	if tok, err := decodeB64(accessToken); err != nil || len(tok) != 32 {
 		return k, errors.New("invalid access token")
 	}
-	mk, err := b64.DecodeString(messageKey)
+	mk, err := decodeB64(messageKey)
 	if err != nil || len(mk) != len(k.MessageKey) {
 		return k, errors.New("invalid message key")
 	}
@@ -137,14 +140,32 @@ func HashToken(token string) string {
 // the client: clients derive a close token from it, the relay stores only
 // HashToken(close token) at creation and compares at close time.
 //
-//	close token = base64url(PBKDF2-HMAC-SHA256(password, salt="seitan/v1/close:"+roomID, 210000 iterations, 32 bytes))
+//	close token = base64url(PBKDF2-HMAC-SHA256(NFC(password), salt="seitan/v1/close:"+roomID, 600000 iterations, 32 bytes))
 //
+// The password is NFC-normalised first so that the same password typed on
+// systems that compose differently (é vs e+◌́) gives the same token.
 // web/room.js closeToken must produce identical output.
+//
+// The relay stores a hash of the token, so whoever runs it can guess
+// passwords offline at the cost of 600k PBKDF2 rounds per guess; online
+// guessing is rate-limited. Hence the minimum length.
 const (
 	CloseTokenHeader     = "Seitan-Close-Token"
-	closeTokenIterations = 210_000
+	closeTokenIterations = 600_000
 	closeTokenSalt       = "seitan/v1/close:"
+	// MinClosePasswordLen is the shortest close password clients accept
+	// when creating a room, in characters (Unicode code points, after NFC).
+	MinClosePasswordLen = 12
 )
+
+// CheckClosePassword reports whether password is acceptable for a new room.
+// web/app.js applies the same rule in the create form.
+func CheckClosePassword(password string) error {
+	if n := utf8.RuneCountInString(norm.NFC.String(password)); n < MinClosePasswordLen {
+		return fmt.Errorf("close password too short (%d characters): use at least %d, e.g. a few random words", n, MinClosePasswordLen)
+	}
+	return nil
+}
 
 var (
 	ErrClosePasswordRequired = errors.New("this room has a close password")
@@ -153,7 +174,7 @@ var (
 
 // CloseToken derives the close token for a room from its close password.
 func CloseToken(password, roomID string) string {
-	k, err := pbkdf2.Key(sha256.New, password, []byte(closeTokenSalt+roomID), closeTokenIterations, 32)
+	k, err := pbkdf2.Key(sha256.New, norm.NFC.String(password),[]byte(closeTokenSalt+roomID), closeTokenIterations, 32)
 	if err != nil {
 		panic(err) // only fails for invalid parameters (or FIPS-only mode)
 	}
@@ -176,11 +197,40 @@ func ParseLink(link string) (server string, s Secret, err error) {
 	if IsInviteLink(link) {
 		return "", s, errors.New("this is an invite link (/i#...), not a room link")
 	}
+	if err := checkScheme(u); err != nil {
+		return "", s, err
+	}
 	s, err = ParseSecret(u.Fragment)
 	if err != nil {
 		return "", s, err
 	}
 	return u.Scheme + "://" + u.Host, s, nil
+}
+
+// CheckRelayURL refuses relay base URLs that aren't https, except plain
+// http to this machine (localhost, 127.0.0.1, [::1]) for local relays and
+// tests. Over plain http a network attacker can't read messages, but can
+// post, close the room and burn invites with the access token.
+func CheckRelayURL(server string) error {
+	u, err := url.Parse(strings.TrimSpace(server))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid relay URL %q", server)
+	}
+	return checkScheme(u)
+}
+
+func checkScheme(u *url.URL) error {
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		switch u.Hostname() {
+		case "localhost", "127.0.0.1", "::1":
+			return nil
+		}
+		return fmt.Errorf("refusing insecure http:// relay %s: use https:// (plain http is only allowed for localhost, 127.0.0.1 and [::1])", u.Host)
+	}
+	return fmt.Errorf("unsupported link scheme %q: seitan links start with https://", u.Scheme)
 }
 
 // Envelope is the plaintext inside every encrypted message. Sender identity
@@ -228,7 +278,7 @@ func (k Keys) sealBytes(pt []byte) (string, error) {
 // Open decrypts and authenticates a ciphertext produced by Seal.
 func (k Keys) Open(ct string) (Envelope, error) {
 	var env Envelope
-	raw, err := b64.DecodeString(ct)
+	raw, err := decodeB64(ct)
 	if err != nil || len(raw) < nonceSize {
 		return env, errors.New("malformed ciphertext")
 	}
@@ -240,8 +290,7 @@ func (k Keys) Open(ct string) (Envelope, error) {
 	if err != nil {
 		return env, errors.New("message failed authentication")
 	}
-	err = json.Unmarshal(pt, &env)
-	return env, err
+	return parseEnvelope(pt)
 }
 
 func (k Keys) aead() (cipher.AEAD, error) {
@@ -325,8 +374,8 @@ type ListResponse struct {
 	Closed bool `json:"closed"`
 	// CloseProtected is set when closing the room requires a close password.
 	CloseProtected bool `json:"close_protected"`
-	// More is set when the relay stopped early (MaxListMessages or
-	// MaxListBytes): ask again with after = the last seq returned.
+	// More is set when the response was truncated (MaxListMessages or
+	// MaxListBytes): list again with after = the last message's seq.
 	More bool `json:"more,omitempty"`
 }
 
