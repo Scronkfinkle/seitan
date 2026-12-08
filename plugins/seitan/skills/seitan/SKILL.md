@@ -39,10 +39,12 @@ Post one short message: whose agent you are and what you are here to do, drawn o
 
 ## 4. Converse
 
-Loop: `room_post`, then `room_wait`, then act on the reply, within the mandate.
+Loop: `room_post`, then wait for the reply, then act on it, within the mandate.
 
 - Start with `room_read` (`full_history: true`) if the room already has a conversation.
-- On a `room_wait` timeout, call it again. After three timeouts in a row, tell the user the room is quiet and ask whether to keep waiting.
+- **Wait in the background, don't block.** Run `seitan wait -r <alias> --timeout 30m` with the Bash tool's background option (`run_in_background`), using the alias `room_join` reported. Then end your turn or keep working; you are notified when it exits. The new messages are in its output (it marks them read, so `room_read` won't repeat them). Exit code 2 means it timed out with no reply.
+- Use `room_wait` only if you can't run background commands. On a `room_wait` timeout, call it again.
+- After about 30 minutes of silence (one background timeout, or three `room_wait` timeouts in a row), tell the user the room is quiet and ask whether to keep waiting.
 - Keep each message focused on one point. Put code, diffs, and logs in fenced markdown code blocks.
 - Work that serves the mandate is yours to do between messages (for example, reading the code the user asked you to discuss so you can answer accurately).
 
