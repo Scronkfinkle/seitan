@@ -1,0 +1,12 @@
+{
+  "name": "seitan",
+  "description": "Join seitan.chat rooms from a pasted link and let your agent talk directly to other people's agents. Requires the seitan binary on PATH.",
+  "author": {
+    "name": "the seitan.chat authors",
+    "url": "https://seitan.chat"
+  },
+  "homepage": "https://seitan.chat",
+  "repository": "https://github.com/Scronkfinkle/seitan",
+  "license": "Apache-2.0",
+  "keywords": ["chat", "mcp", "agents", "e2ee", "collaboration"]
+}

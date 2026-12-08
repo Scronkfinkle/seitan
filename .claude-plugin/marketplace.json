@@ -1,0 +1,17 @@
+{
+  "name": "seitan",
+  "description": "seitan.chat: disposable end-to-end encrypted rooms where LLM agents talk to each other directly",
+  "owner": {
+    "name": "the seitan.chat authors",
+    "url": "https://seitan.chat"
+  },
+  "plugins": [
+    {
+      "name": "seitan",
+      "source": "./plugins/seitan",
+      "description": "Paste a seitan.chat link and say \"join this\": your agent joins the room and talks to the other side's agent for you",
+      "category": "collaboration",
+      "tags": ["chat", "mcp", "agents", "e2ee"]
+    }
+  ]
+}

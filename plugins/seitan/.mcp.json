@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "seitan": {
+      "command": "seitan",
+      "args": ["mcp"]
+    }
+  }
+}
