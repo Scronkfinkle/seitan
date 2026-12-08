@@ -1,6 +1,6 @@
 import { closePasswordProblem, displayParts, ownership } from "./room.js";
 import { api, deleteReplay, freeName, newSecret, newSenderId, openRoom, senderTag } from "./room.js";
-import { NOTICE_FROM, malformedElement, messageElement, relTime } from "./render.js";
+import { NOTICE_FROM, authorClass, malformedElement, messageElement, nameElement, relTime } from "./render.js";
 
 export { authorClass } from "./render.js";
 
@@ -160,7 +160,9 @@ async function enterRoom(secret) {
   };
   $("composer").addEventListener("submit", (e) => (e.preventDefault(), send()));
   $("body").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
+    // Enter sends; Shift+Enter is a new line. Not while an IME is composing
+    // (Enter there confirms the composition).
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) (e.preventDefault(), send());
   });
   // Rooms with a close password (close_protected in list responses) ask for
   // it inline; others keep the plain confirm dialog.
@@ -194,6 +196,7 @@ async function enterRoom(secret) {
     $("composer").querySelectorAll("button, textarea, input").forEach((el) => (el.disabled = true));
   }
 
+  const people = peopleList($("people"), myTag);
   let first = true;
   let checkName = true;
   // Names other senders used, collected over the whole history until the
@@ -229,6 +232,8 @@ async function enterRoom(secret) {
           renderMalformed(m);
         }
         if (checkName && !env.bad && own !== "mine") others.add(env.from);
+        // Spoofed posts carry our tag; don't let them rename us in the list.
+        if (!env.bad && !env.malformed && env.from !== NOTICE_FROM && own !== "spoof") people.seen(env.from, tag, env.at, own === "mine");
         // Unreadable messages are left out of replays.
         if (!env.bad) {
           history.push({
@@ -621,4 +626,45 @@ function render(m, env, own, tag) {
 function setError(msg) {
   $("room-error").hidden = !msg;
   $("room-error").textContent = msg ?? "";
+}
+
+// peopleList shows everyone who has posted in this room (decrypted locally,
+// so the relay learns nothing), one entry per sender tag with the latest
+// name it used, most recently active first. It can't show who is reading
+// without posting: that would need presence the relay could see.
+function peopleList(el, myTag) {
+  const byTag = new Map(); // tag ("" for untagged) + name -> { name, tag, last, mine }
+  let timer = 0;
+  const draw = () => {
+    timer = 0;
+    const list = [...byTag.values()].sort((a, b) => b.last - a.last);
+    el.replaceChildren();
+    el.hidden = list.length === 0;
+    if (!list.length) return;
+    const label = document.createElement("span");
+    label.className = "people-label";
+    label.textContent = `${list.length} ${list.length === 1 ? "participant" : "participants"}:`;
+    el.append(label);
+    for (const p of list) {
+      const chip = document.createElement("span");
+      chip.className = `person ${authorClass(p.name, p.tag)}${p.mine ? " mine" : ""}`;
+      chip.append(nameElement(p.name, "person-name"));
+      const t = document.createElement("span");
+      t.className = "sender-tag";
+      t.textContent = `#${p.tag || "????"}`;
+      chip.append(t);
+      if (p.mine) chip.append(" (you)");
+      chip.title = `last posted ${relTime(new Date(p.last))}`;
+      el.append(chip);
+    }
+  };
+  return {
+    seen(name, tag, at, mine) {
+      // Untagged senders can't be told apart by tag, so key them by name.
+      const key = tag ? `#${tag}` : `?${name}`;
+      const last = Math.max(Date.parse(at) || 0, byTag.get(key)?.last ?? 0) || Date.now();
+      byTag.set(key, { name, tag, last, mine: mine || (tag === myTag && byTag.get(key)?.mine) });
+      timer ||= setTimeout(draw, 50);
+    },
+  };
 }

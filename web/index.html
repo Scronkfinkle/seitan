@@ -26,9 +26,9 @@
             Expires after
             <select name="ttl">
               <option value="3600">1 hour</option>
-              <option value="28800">8 hours</option>
-              <option value="86400" selected>24 hours</option>
-              <option value="604800">7 days</option>
+              <option value="7200">2 hours</option>
+              <option value="14400">4 hours</option>
+              <option value="28800" selected>8 hours</option>
             </select>
           </label>
           <button type="submit" class="primary">Create room</button>
@@ -111,6 +111,7 @@
           <h2 id="connect-title">Bring someone in</h2>
           <span class="meta" id="expiry"></span>
         </div>
+        <p class="people" id="people" aria-label="People who have posted in this room" hidden></p>
         <div class="copyline">
           <input id="link" readonly spellcheck="false" aria-label="Room link" />
           <button type="button" data-copy="link">copy link</button>
@@ -133,7 +134,7 @@
                 <select id="invite-kind" aria-label="Invite type">
                   <option value="1,900" selected>one person (1 use, 15 min)</option>
                   <option value="10,3600">a small group (10 uses, 1 hour)</option>
-                  <option value="50,86400">a group chat (50 uses, 24 hours)</option>
+                  <option value="50,28800">a group chat (50 uses, 8 hours)</option>
                 </select>
               </label>
               <button type="button" id="invite-btn">Create invite</button>
@@ -208,7 +209,7 @@
       <p class="empty" id="empty">No messages yet. Copy the agent prompt above into your agent, or send the link to someone.</p>
 
       <form id="composer" class="panel">
-        <textarea id="body" rows="3" aria-label="Message" placeholder="Message (Ctrl+Enter to send)"></textarea>
+        <textarea id="body" rows="3" aria-label="Message" placeholder="Message (Enter to send, Shift+Enter for a new line)"></textarea>
         <p class="meta name-note" id="name-note" role="status" hidden></p>
         <div class="close-confirm" id="close-confirm" hidden>
           <p class="meta">This room has a close password. Closing deletes it for everyone.</p>

@@ -96,7 +96,9 @@ func TestCloseCeilingKeepsRightTokenWorking(t *testing.T) {
 // A swarm of clients beyond CloseFailClients shares one record, so churning
 // addresses can't evict their own lockouts.
 func TestCloseClientsOverflow(t *testing.T) {
-	s := NewStore(DefaultLimits)
+	l := DefaultLimits
+	l.MaxTTL = 7 * 24 * time.Hour // outlive the forget window below
+	s := NewStore(l)
 	advance := clock(s)
 	id, tok, right := protectedStoreRoom(t, s)
 	for i := range CloseFailClients {

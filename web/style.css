@@ -573,3 +573,11 @@ body.replay-page h1 { font-size: 1.6rem; }
   h1 .cursor { animation: none; }
   details summary::before { transition: none; }
 }
+
+/* Participants: everyone who has posted, as name#tag chips in their colour. */
+.people { display: flex; flex-wrap: wrap; gap: 0.35rem 0.5rem; align-items: baseline; margin: 0.5rem 0 0.25rem; font-size: 0.85rem; }
+.people-label { color: var(--muted); }
+.person { color: var(--who); font-weight: 600; padding: 0.05rem 0.45rem; border: 1px solid currentColor; border-radius: 999px; white-space: nowrap; }
+.person .person-name { unicode-bidi: isolate; }
+.person .sender-tag { color: var(--dim); font-weight: 400; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.person.mine { color: var(--accent); }
