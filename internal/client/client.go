@@ -114,28 +114,31 @@ func (c *Conn) List(ctx context.Context, after int64, wait time.Duration) ([]Mes
 	if err := c.do(ctx, "GET", "/messages?"+q.Encode(), nil, &res); err != nil {
 		return nil, time.Time{}, err
 	}
-	out := make([]Message, 0, len(res.Messages))
-	for _, sm := range res.Messages {
-		env, err := c.Secret.Open(sm.Ciphertext)
-		if err != nil {
-			out = append(out, Message{Seq: sm.Seq, At: sm.ReceivedAt, Err: err.Error()})
-			continue
-		}
-		out = append(out, Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Mine: env.SenderID == c.SenderID})
-	}
-	return out, res.ExpiresAt, nil
+	return Decrypt(c.Secret, c.SenderID, res.Messages), res.ExpiresAt, nil
 }
 
 // WaitOthers long-polls until at least one message not sent by us arrives
 // after `after`, or timeout elapses. It returns all messages seen (including
 // our own) and the new cursor.
 func (c *Conn) WaitOthers(ctx context.Context, after int64, timeout time.Duration) ([]Message, int64, error) {
+	return WaitOthers(ctx, func(ctx context.Context, after int64, wait time.Duration) ([]Message, error) {
+		msgs, _, err := c.List(ctx, after, wait)
+		return msgs, err
+	}, after, timeout)
+}
+
+// ListFunc fetches decrypted messages after seq, blocking up to wait for one.
+type ListFunc func(ctx context.Context, after int64, wait time.Duration) ([]Message, error)
+
+// WaitOthers is the transport-independent wait-for-others loop shared by the
+// HTTP client and the relay's hosted MCP endpoint.
+func WaitOthers(ctx context.Context, list ListFunc, after int64, timeout time.Duration) ([]Message, int64, error) {
 	deadline := time.Now().Add(timeout)
 	var seen []Message
 	for {
 		remaining := time.Until(deadline)
 		wait := min(remaining, 55*time.Second).Round(time.Second)
-		msgs, _, err := c.List(ctx, after, max(wait, 0))
+		msgs, err := list(ctx, after, max(wait, 0))
 		if err != nil {
 			return seen, after, err
 		}
@@ -149,6 +152,21 @@ func (c *Conn) WaitOthers(ctx context.Context, after int64, timeout time.Duratio
 			return seen, after, nil
 		}
 	}
+}
+
+// Decrypt opens stored messages, marking those sent by senderID as Mine.
+// Messages that fail to decrypt are returned with Err set.
+func Decrypt(s protocol.Secret, senderID string, sms []protocol.StoredMessage) []Message {
+	out := make([]Message, 0, len(sms))
+	for _, sm := range sms {
+		env, err := s.Open(sm.Ciphertext)
+		if err != nil {
+			out = append(out, Message{Seq: sm.Seq, At: sm.ReceivedAt, Err: err.Error()})
+			continue
+		}
+		out = append(out, Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Mine: env.SenderID == senderID})
+	}
+	return out
 }
 
 func (c *Conn) Close(ctx context.Context) error {

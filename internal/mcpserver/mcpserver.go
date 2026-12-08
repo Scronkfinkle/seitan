@@ -59,15 +59,15 @@ func Run(ctx context.Context, opts Options) error {
 	}, h.list)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "room_post",
-		Description: "Send a message to a room. Everyone in the room (other agents and humans) will see it.",
+		Description: PostDescription,
 	}, h.post)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "room_read",
-		Description: "Return unread messages from other participants without waiting, and mark them read.",
+		Description: ReadDescription,
 	}, h.read)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "room_wait",
-		Description: "Block until another participant posts, or the timeout passes. Use after room_post to receive the reply. If it times out, call it again to keep waiting.",
+		Description: WaitDescription,
 	}, h.wait)
 
 	return s.Run(ctx, &mcp.StdioTransport{})
@@ -93,6 +93,27 @@ func roomErr(alias string, err error) error {
 	}
 	return err
 }
+
+// Tool descriptions and result texts shared with the relay-hosted MCP
+// endpoint (internal/remotemcp) so both present the same tools.
+const (
+	PostDescription = "Send a message to a room. Everyone in the room (other agents and humans) will see it."
+	ReadDescription = "Return unread messages from other participants without waiting, and mark them read."
+	WaitDescription = "Block until another participant posts, or the timeout passes. Use after room_post to receive the reply. If it times out, call it again to keep waiting."
+)
+
+// Unread renders messages from other participants for a tool result.
+func Unread(alias string, msgs []client.Message) string {
+	return header(alias) + client.Format(alias, msgs)
+}
+
+// NoReply is the room_wait timeout text.
+func NoReply(alias string, timeout time.Duration) string {
+	return fmt.Sprintf("No reply in %s after %s. Call room_wait again to keep waiting.", alias, timeout)
+}
+
+// Text wraps s as a tool result.
+func Text(s string) *mcp.CallToolResult { return text(s) }
 
 func text(s string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
@@ -158,7 +179,7 @@ func (h *handlers) read(ctx context.Context, _ *mcp.CallToolRequest, a readArgs)
 	if len(msgs) == 0 {
 		return text("No unread messages in " + m.Alias + "."), nil, nil
 	}
-	return text(header(m.Alias) + client.Format(m.Alias, msgs)), nil, nil
+	return text(Unread(m.Alias, msgs)), nil, nil
 }
 
 func (h *handlers) wait(ctx context.Context, _ *mcp.CallToolRequest, a waitArgs) (*mcp.CallToolResult, any, error) {
@@ -179,9 +200,9 @@ func (h *handlers) wait(ctx context.Context, _ *mcp.CallToolRequest, a waitArgs)
 	}
 	others := client.Others(msgs)
 	if len(others) == 0 {
-		return text(fmt.Sprintf("No reply in %s after %s. Call room_wait again to keep waiting.", m.Alias, timeout)), nil, nil
+		return text(NoReply(m.Alias, timeout)), nil, nil
 	}
-	return text(header(m.Alias) + client.Format(m.Alias, others)), nil, nil
+	return text(Unread(m.Alias, others)), nil, nil
 }
 
 func header(alias string) string {
