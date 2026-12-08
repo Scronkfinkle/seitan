@@ -88,22 +88,23 @@ After changing dependencies, update `vendorHash` in `flake.nix` (set it to
 `seitan new` uses `https://seitan.chat` by default; set `SEITAN_SERVER` (or
 `--server`) to use a self-hosted relay.
 
-## Deploying (Ubuntu VPS)
+## Running your own relay
 
-The relay runs as a sandboxed systemd service on `127.0.0.1:8080` from
-`/srv/seitan`, with the existing Caddy proxying `seitan.chat` to it
-(see `deploy/Caddyfile.example`; the deploy script never edits the Caddyfile).
+```sh
+seitan serve --addr 127.0.0.1:8080 --trust-proxy
+```
 
-- `deploy/deploy.sh` builds and uploads the binary and unit (no sudo needed),
-  then restarts the service if passwordless sudo is available, or prints the
-  command to run.
-- One-time service install steps are at the top of `deploy/deploy.sh`.
+Put it behind a TLS-terminating reverse proxy (Caddy, nginx) that forwards
+everything to that address. `--trust-proxy` makes rate limiting use the
+proxy's `X-Forwarded-For`; only set it when the relay is reachable solely
+through your proxy. Long-poll requests stay open for up to 60s, so don't set a
+shorter proxy response timeout, and consider leaving access logs off.
 
 Every restart **deletes all live rooms** (they only exist in memory).
 
-## Self-hosting options
+### Optional features
 
-Both are **off by default** (and off on seitan.chat); enable them on your own relay:
+Both are **off by default** (and off on seitan.chat):
 
 | Flag | Effect |
 |---|---|
