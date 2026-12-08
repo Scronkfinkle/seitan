@@ -75,7 +75,7 @@ Operators:
                [--replay-dir DIR] [--replay-max-ttl 720h] [--allow-permanent-replays]
                [--replay-max-bytes 8388608] [--replay-max-total-bytes 536870912] [--no-replays]
                [--max-total-bytes 536870912] [--ipv6-prefix 64] [--lists-per-ip 20]
-               [--waiters-per-room 100] [--posts-per-second 5] [--post-burst 50]
+               [--max-lists 2000] [--waiters-per-room 100] [--posts-per-second 5] [--post-burst 50]
                [--post-bytes-per-hour 33554432]
                Set GOMEMLIMIT (e.g. GOMEMLIMIT=1200MiB) below the process's memory limit.
 
@@ -539,6 +539,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	postBurst := fs.Int("post-burst", server.DefaultPostBurst, "burst of messages allowed above --posts-per-second")
 	postBytes := fs.Int("post-bytes-per-hour", server.DefaultPostBytesPerHour, "ciphertext bytes each client IP may post per hour, across all rooms")
 	listsPerIP := fs.Int("lists-per-ip", server.DefaultListsPerIP, "simultaneous message reads/long-polls per client IP")
+	maxLists := fs.Int("max-lists", server.DefaultMaxLists, "simultaneous message reads/long-polls across all clients (503 beyond)")
 	waitersPerRoom := fs.Int("waiters-per-room", server.DefaultLimits.MaxWaitersPerRoom, "simultaneous long-polls per room")
 	hostedIdle := fs.Duration("hosted-idle-revoke", remotemcp.DefaultGrantIdleTimeout, "revoke a hosted-MCP agent's access (the relay forgets the room's keys) after this long without requests")
 	parse(fs, args)
@@ -549,8 +550,8 @@ func cmdServe(ctx context.Context, args []string) error {
 	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 || *replayMaxTotal <= 0 {
 		return errors.New("--replay-max-ttl, --replay-max-bytes and --replay-max-total-bytes must be positive")
 	}
-	if *maxTotal <= 0 || *postsPerSec <= 0 || *postBurst <= 0 || *postBytes <= 0 || *listsPerIP <= 0 || *waitersPerRoom <= 0 {
-		return errors.New("--max-total-bytes, --posts-per-second, --post-burst, --post-bytes-per-hour, --lists-per-ip and --waiters-per-room must be positive")
+	if *maxTotal <= 0 || *postsPerSec <= 0 || *postBurst <= 0 || *postBytes <= 0 || *listsPerIP <= 0 || *maxLists <= 0 || *waitersPerRoom <= 0 {
+		return errors.New("--max-total-bytes, --posts-per-second, --post-burst, --post-bytes-per-hour, --lists-per-ip, --max-lists and --waiters-per-room must be positive")
 	}
 	public := *publicURL
 	if public == "" {
@@ -573,7 +574,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		PublicURL: public, Version: version,
 		Replays: replays, ReplayDir: *replayDir,
 		IPv6Prefix: *ipv6Prefix, PostsPerSecond: *postsPerSec, PostBurst: *postBurst,
-		PostBytesPerHour: *postBytes, ListsPerIP: *listsPerIP,
+		PostBytesPerHour: *postBytes, ListsPerIP: *listsPerIP, MaxLists: *maxLists,
 		Remote: remotemcp.Options{GrantIdleTimeout: *hostedIdle},
 	})
 	if err != nil {

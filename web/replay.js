@@ -1,8 +1,8 @@
 // Replay viewer (/t#<replay key>): fetch the ciphertext by replay id, decrypt
 // it in this browser, render it read-only with the room's message styling.
 // The key never leaves the fragment; nothing here can post anywhere.
-import { fetchReplay } from "./room.js";
-import { authorClass, isolatedName, malformedElement, messageElement, nameElement, tagElement, who } from "./render.js";
+import { displayParts, fetchReplay } from "./room.js";
+import { authorClass, isolatedName, malformedElement, messageElement, nameElement, tagElement } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -36,12 +36,15 @@ function names(list) {
 function show(snapshot, expiresAt) {
   const msgs = snapshot.messages.filter((m) => m && typeof m === "object");
   // Participants (name#tag) in order of first message, with counts; relay
-  // notices aside.
+  // notices aside. Names and tags as in the room view (room.js
+  // displayParts): an untagged sender shows as name#????, so it can't pass
+  // as a tagged one.
   const counts = new Map();
   for (const m of msgs) {
     if (m.notice || typeof m.from !== "string") continue;
-    const key = who(String(m.from ?? ""), m.tag);
-    const p = counts.get(key) ?? { name: String(m.from ?? ""), tag: m.tag, n: 0 };
+    const { name, tag } = displayParts(m.from, m.tag);
+    const key = `${name}#${tag}`;
+    const p = counts.get(key) ?? { name, tag, n: 0 };
     p.n++;
     counts.set(key, p);
   }
@@ -50,7 +53,7 @@ function show(snapshot, expiresAt) {
   for (const p of counts.values()) seen.set(p.name, (seen.get(p.name) ?? 0) + 1);
   // Each name bidi-isolated and cleaned (see render.js), since these end up
   // in plain-text strings.
-  const people = [...counts.values()].map((p) => isolatedName(seen.get(p.name) > 1 ? who(p.name, p.tag) : p.name));
+  const people = [...counts.values()].map((p) => isolatedName(seen.get(p.name) > 1 ? `${p.name}#${p.tag}` : p.name));
 
   const title = typeof snapshot.title === "string" && snapshot.title.trim() ? snapshot.title.trim() : null;
   $("replay-title").textContent = title ?? (people.length ? `${names(people)}, in conversation` : "Untitled replay");
@@ -71,7 +74,7 @@ function show(snapshot, expiresAt) {
     const li = document.createElement("li");
     li.className = `chip ${authorClass(name, tag)}`;
     li.append(nameElement(name, "name"));
-    if (/^[0-9a-f]{4}$/.test(tag ?? "")) li.append(tagElement(tag));
+    li.append(tagElement(tag));
     const count = document.createElement("span");
     count.className = "count";
     count.textContent = String(n);
@@ -99,7 +102,8 @@ function show(snapshot, expiresAt) {
     let el;
     try {
       if (typeof m.from !== "string" || typeof m.body !== "string") throw new Error("malformed");
-      el = messageElement({ seq: m.seq, from: m.from, body: m.body, at: m.at, notice: m.notice === true, tag: m.tag }, opts);
+      const parts = displayParts(m.from, m.tag);
+      el = messageElement({ seq: m.seq, from: parts.name, body: m.body, at: m.at, notice: m.notice === true, tag: parts.tag }, opts);
     } catch {
       el = malformedElement(m.seq, m.at, opts);
     }

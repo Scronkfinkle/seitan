@@ -133,6 +133,14 @@ type Options struct {
 	NewSessionsPerHour int
 	// IdleTimeout closes MCP sessions that see no requests for this long.
 	IdleTimeout time.Duration
+	// PostsPerSecond and PostBurst limit room_post per grant; PostBytesPerHour
+	// is each grant's budget of posted ciphertext. They mirror the relay's
+	// per-IP HTTP post limits (defaults 5/s, bursts of 50, 32 MiB/hour):
+	// hosted agents share their platform's addresses, so they are limited
+	// per token instead.
+	PostsPerSecond   float64
+	PostBurst        int
+	PostBytesPerHour int
 }
 
 // Handler serves the hosted MCP endpoint and its OAuth authorization server.
@@ -145,6 +153,7 @@ type Handler struct {
 	mcp          *mcp.StreamableHTTPHandler
 
 	regLimit, approveLimit, sessionLimit *ratelimit.Limiter
+	postLimit, postBytes                 *ratelimit.Bucket
 
 	mu       sync.Mutex
 	clients  map[string]*oauthClient // by client_id
@@ -168,6 +177,12 @@ type grant struct {
 	sessions map[string]*session
 	lastUsed time.Time
 
+	// postMu is held for writing from storing a post until its seq is in
+	// posted, and for reading while messages are attributed, so a listing
+	// that sees a post in flight waits for it to be recorded.
+	postMu sync.RWMutex
+	posted postedSeqs
+
 	mu        sync.Mutex
 	cursor    int64
 	announced bool
@@ -177,6 +192,32 @@ type grant struct {
 	// and our join notice round-tripped.
 	keyVerified bool
 }
+
+// postedSeqs are the seqs a grant posted (the last client.MaxPosted;
+// anything at or below floor counts as posted), so a message carrying the
+// grant's sender id that it never posted is shown as impersonation. Under
+// grant.postMu.
+type postedSeqs struct {
+	seqs  map[int64]bool
+	order []int64
+	floor int64
+}
+
+func (p *postedSeqs) add(seq int64) {
+	if p.seqs == nil {
+		p.seqs = map[int64]bool{}
+	}
+	p.seqs[seq] = true
+	p.order = append(p.order, seq)
+	if len(p.order) > client.MaxPosted {
+		old := p.order[0]
+		p.order = p.order[1:]
+		delete(p.seqs, old)
+		p.floor = max(p.floor, old)
+	}
+}
+
+func (p *postedSeqs) has(seq int64) bool { return p.seqs[seq] || seq <= p.floor }
 
 // session is one MCP session of a grant. Each has its own *mcp.Server, so
 // closing srv's sessions closes exactly this one.
@@ -220,6 +261,11 @@ func New(store Store, opts Options) (*Handler, error) {
 	def(&opts.MaxSessionsPerGrant, 5)
 	def(&opts.MaxSessions, 2000)
 	def(&opts.NewSessionsPerHour, 120)
+	def(&opts.PostBurst, 50)
+	def(&opts.PostBytesPerHour, 32<<20)
+	if opts.PostsPerSecond <= 0 {
+		opts.PostsPerSecond = 5
+	}
 	if opts.MaxTokenLifetime <= 0 {
 		opts.MaxTokenLifetime = 30 * 24 * time.Hour
 	}
@@ -238,6 +284,8 @@ func New(store Store, opts Options) (*Handler, error) {
 		regLimit:     ratelimit.New(opts.RegistrationsPerHour, time.Hour),
 		approveLimit: ratelimit.New(opts.ApprovalsPerHour, time.Hour),
 		sessionLimit: ratelimit.New(opts.NewSessionsPerHour, time.Hour),
+		postLimit:    ratelimit.NewBucket(opts.PostsPerSecond, float64(opts.PostBurst)),
+		postBytes:    ratelimit.NewBucket(float64(opts.PostBytesPerHour)/3600, float64(opts.PostBytesPerHour)),
 		clients:      map[string]*oauthClient{},
 		codes:        map[string]*pendingCode{},
 		grants:       map[string]*grant{},
@@ -443,16 +491,27 @@ func listAll(st Store, k protocol.Keys, after int64, wait time.Duration, done <-
 	return resp, err
 }
 
-// keyOpensAny reports whether k opens at least one of the last
-// keyCheckMessages of msgs (vacuously true for none).
-func keyOpensAny(k protocol.Keys, msgs []protocol.StoredMessage) bool {
+// keyCheck reports whether k looks like the room's message key, judging by
+// the last keyCheckMessages of msgs: it is verified by opening a message
+// that is not a relay join notice, and rejected if, without such evidence,
+// some message does not open. Join notices don't count as evidence: a grant
+// with a wrong key in an empty room posts one (sealed with the wrong key)
+// before it is found out, and that must not vouch for the same wrong key
+// later. With no messages, or only notices that open, k is ok but not
+// verified.
+func keyCheck(k protocol.Keys, msgs []protocol.StoredMessage) (ok, verified bool) {
 	msgs = msgs[max(0, len(msgs)-keyCheckMessages):]
-	for _, m := range msgs {
-		if _, err := k.Open(m.Ciphertext); err == nil {
-			return true
+	failed := false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		env, err := k.Open(msgs[i].Ciphertext)
+		switch {
+		case err != nil:
+			failed = true
+		case env.From != NoticeFrom:
+			return true, true
 		}
 	}
-	return len(msgs) == 0
+	return !failed, false
 }
 
 // revokeLocked forgets g and marks its sessions dead; the caller closes them
@@ -544,6 +603,8 @@ func (h *Handler) Sweep() {
 	h.regLimit.Sweep()
 	h.approveLimit.Sweep()
 	h.sessionLimit.Sweep()
+	h.postLimit.Sweep()
+	h.postBytes.Sweep()
 }
 
 // Grants returns the number of live tokens.
@@ -612,6 +673,13 @@ func (h *Handler) announce(g *grant) error {
 	if g.announced {
 		return nil
 	}
+	h.mu.Lock()
+	revoked := h.grants[g.tokenHash] != g
+	h.mu.Unlock()
+	if revoked {
+		// A failed key check revoked it: don't post another notice.
+		return errKeyMismatch
+	}
 	ct, err := g.keys.Seal(protocol.Envelope{
 		SenderID: g.noticeID,
 		From:     NoticeFrom,
@@ -638,7 +706,7 @@ func (h *Handler) announce(g *grant) error {
 
 // verifyKey lists the room back after posting the notice at seq: the notice
 // must come back and open as ours, and other messages (posted since the
-// grant was issued) must open with the key too.
+// grant was issued) must pass keyCheck.
 func (h *Handler) verifyKey(g *grant, seq int64) error {
 	var others []protocol.StoredMessage
 	found := false
@@ -658,7 +726,7 @@ func (h *Handler) verifyKey(g *grant, seq int64) error {
 	if err != nil {
 		return fmt.Errorf("could not check this connection's key: %w", err)
 	}
-	if !found || !keyOpensAny(g.keys, others) {
+	if ok, _ := keyCheck(g.keys, others); !found || !ok {
 		return errKeyMismatch
 	}
 	return nil
@@ -696,7 +764,9 @@ func (t *tools) list(ctx context.Context, after int64, wait time.Duration) ([]cl
 		}
 		return nil, resp, t.roomErr(err)
 	}
-	return client.Decrypt(t.g.keys, t.g.sid, resp.Messages), resp, nil
+	t.g.postMu.RLock()
+	defer t.g.postMu.RUnlock()
+	return client.DecryptPosted(t.g.keys, t.g.sid, t.g.posted.has, resp.Messages), resp, nil
 }
 
 // listUnread is list with this grant's own join notice counted as its own
@@ -775,11 +845,22 @@ func (t *tools) post(ctx context.Context, _ *mcp.CallToolRequest, a postArgs) (*
 	if err := t.h.announce(t.g); err != nil {
 		return nil, nil, t.roomErr(err)
 	}
+	if !t.h.postLimit.Allow(t.g.id) {
+		return nil, nil, fmt.Errorf("posting too fast: at most %g messages per second (bursts of %d) per connection; wait a moment and post again", t.h.opts.PostsPerSecond, t.h.opts.PostBurst)
+	}
 	ct, err := t.g.keys.Seal(protocol.Envelope{SenderID: t.g.sid, From: t.g.name, Body: a.Message, SentAt: time.Now().UTC()})
 	if err != nil {
 		return nil, nil, err
 	}
+	if !t.h.postBytes.AllowN(t.g.id, float64(len(ct))) {
+		return nil, nil, fmt.Errorf("too much posted: at most %.4g MiB of messages per hour per connection; try again later", float64(t.h.opts.PostBytesPerHour)/(1<<20))
+	}
+	t.g.postMu.Lock()
 	seq, err := t.h.store.Post(t.g.keys.RoomID, t.g.keys.AccessToken, ct)
+	if err == nil {
+		t.g.posted.add(seq)
+	}
+	t.g.postMu.Unlock()
 	if err != nil {
 		return nil, nil, t.roomErr(err)
 	}

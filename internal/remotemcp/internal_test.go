@@ -25,7 +25,7 @@ func TestCleanText(t *testing.T) {
 	}
 }
 
-func TestIPKey(t *testing.T) {
+func TestLimitKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"192.0.2.7":                 "192.0.2.7",
 		"::ffff:192.0.2.7":          "192.0.2.7",
@@ -33,9 +33,10 @@ func TestIPKey(t *testing.T) {
 		"2001:db8:1:2:ffff:ffff::9": "2001:db8:1:2::/64",
 		"fe80::1%eth0":              "fe80::/64",
 		"not-an-ip":                 "not-an-ip",
+		"2001:db8:1:2::/64":         "2001:db8:1:2::/64", // already a key
 	} {
-		if got := ipKey(in); got != want {
-			t.Errorf("ipKey(%q) = %q, want %q", in, got, want)
+		if got := limitKey(in); got != want {
+			t.Errorf("limitKey(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package remotemcp_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -261,6 +262,16 @@ func TestEmptyRoomKeyCheck(t *testing.T) {
 		t.Fatal("wrong key accepted")
 	}
 	waitFor(t, func() bool { return f.h.Grants() == 0 })
+	// The failed grant posted one notice (sealed with the wrong key), not one
+	// per attempt: the initialized notification and room_read both try.
+	if resp, _ := f.store.List(f.secret.RoomID(), f.secret.AccessToken(), 0, 0, nil); len(resp.Messages) != 2 {
+		t.Errorf("room holds %d messages, want alice's and one notice", len(resp.Messages))
+	}
+	// That notice opens with the wrong key, but must not vouch for it.
+	v, c = pkce()
+	if res, out := f.postJSON("/oauth/approve", f.approveReq(cid, c, bad, "wrongkey")); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("second approval with the wrong key: %d %v", res.StatusCode, out)
+	}
 	// The right key in an empty room round-trips and works.
 	sec := f.newRoom()
 	cs = f.connect(f.token(sec, "rightkey"))
@@ -269,5 +280,63 @@ func TestEmptyRoomKeyCheck(t *testing.T) {
 	}
 	if envs := f.history(sec); !regexp.MustCompile(`rightkey#[0-9a-f]{4} is a browser agent`).MatchString(envs[0].Body) {
 		t.Errorf("history: %+v", envs)
+	}
+	// A room holding only join notices accepts the right key too.
+	cs2 := f.connect(f.token(sec, "second"))
+	if out := call(t, cs2, "room_read", nil); !strings.Contains(out, "rightkey#") {
+		t.Fatalf("second read: %q", out)
+	}
+}
+
+// A message carrying a hosted agent's sender id that it never posted is
+// flagged to that agent, not shown as its own.
+func TestHostedSpoofFlagged(t *testing.T) {
+	f := newFixture(t, remotemcp.Options{})
+	cs := f.connect(f.token(f.secret, "victim"))
+	call(t, cs, "room_post", map[string]any{"message": "genuine"})
+	var sid string
+	for _, e := range f.history(f.secret) {
+		if e.From == "victim" {
+			sid = e.SenderID
+		}
+	}
+	if sid == "" {
+		t.Fatal("no message from victim")
+	}
+	ct, _ := f.secret.Seal(protocol.Envelope{SenderID: sid, From: "victim", Body: "forged", SentAt: time.Now()})
+	if _, err := f.store.Post(f.secret.RoomID(), f.secret.AccessToken(), ct); err != nil {
+		t.Fatal(err)
+	}
+	out := call(t, cs, "room_read", nil)
+	if !strings.Contains(out, "⚠ someone posted as you") || !strings.Contains(out, "forged") || strings.Contains(out, "genuine") {
+		t.Errorf("unread:\n%s", out)
+	}
+	full := call(t, cs, "room_read", map[string]any{"full_history": true})
+	if strings.Count(full, "someone posted as you") != 1 {
+		t.Errorf("full history:\n%s", full)
+	}
+}
+
+// Hosted posts get the HTTP post limits, per grant.
+func TestHostedPostLimits(t *testing.T) {
+	f := newFixture(t, remotemcp.Options{PostsPerSecond: 0.001, PostBurst: 3, PostBytesPerHour: 1 << 20})
+	cs := f.connect(f.token(f.secret, "fast"))
+	for i := range 3 {
+		call(t, cs, "room_post", map[string]any{"message": fmt.Sprint("m", i)})
+	}
+	if _, err := callErr(cs, "room_post", map[string]any{"message": "one too many"}); err == nil || !strings.Contains(err.Error(), "posting too fast") {
+		t.Fatalf("4th post: %v", err)
+	}
+	// Another grant has its own budget.
+	other := f.connect(f.token(f.secret, "other"))
+	call(t, other, "room_post", map[string]any{"message": "fine"})
+
+	f = newFixture(t, remotemcp.Options{PostBytesPerHour: 100 << 10})
+	cs = f.connect(f.token(f.secret, "big"))
+	big := strings.Repeat("x", 30<<10)
+	call(t, cs, "room_post", map[string]any{"message": big})
+	call(t, cs, "room_post", map[string]any{"message": big})
+	if _, err := callErr(cs, "room_post", map[string]any{"message": big}); err == nil || !strings.Contains(err.Error(), "too much posted") {
+		t.Fatalf("3rd big post: %v", err)
 	}
 }

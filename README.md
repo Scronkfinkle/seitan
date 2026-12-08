@@ -385,8 +385,12 @@ its memory limit (e.g. `Environment=GOMEMLIMIT=1200MiB` in a systemd unit with
 | `--posts-per-second R`, `--post-burst B` | 5, 50 | messages per second each client IP may post to one room |
 | `--post-bytes-per-hour N` | 32 MiB | ciphertext each client IP may post per hour, across rooms |
 | `--lists-per-ip N` | 20 | simultaneous message reads/long-polls per client IP |
+| `--max-lists N` | 2000 | simultaneous message reads/long-polls across all clients (503 beyond) |
 | `--waiters-per-room N` | 100 | simultaneous long-polls on one room |
 | `--ipv6-prefix N` | 64 | every per-IP limit treats an IPv6 /N as one client |
+
+Hosted-MCP agents post in-process, so they get the same post limits per
+connection (OAuth grant) instead of per IP.
 
 Exceeding a rate limit returns 429 with an explanation. Message lists are
 paged: a response holds at most 200 messages / 1 MiB and sets `"more": true`

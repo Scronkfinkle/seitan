@@ -36,6 +36,7 @@ import (
 
 	"seitan.chat/internal/client"
 	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/ratelimit"
 	"seitan.chat/web"
 )
 
@@ -48,9 +49,9 @@ const (
 	maxClientNameLen = 80
 	maxStateLen      = 1000
 	maxNameLen       = 40
-	// keyCheckMessages is how many recent messages approve tries to open to
-	// confirm the message key belongs to the room.
-	keyCheckMessages = 20
+	// keyCheckMessages is how many of a room's latest messages a key check
+	// tries to open to confirm the message key belongs to the room.
+	keyCheckMessages = 100
 )
 
 var b64 = base64.RawURLEncoding
@@ -166,7 +167,7 @@ func (h *Handler) authServerMetadata(w http.ResponseWriter, r *http.Request) {
 // --- dynamic client registration (RFC 7591) ---
 
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
-	if !h.regLimit.Allow(ipKey(h.opts.ClientIP(r))) {
+	if !h.regLimit.Allow(h.clientKey(r)) {
 		writeOAuthErr(w, http.StatusTooManyRequests, newErr("temporarily_unavailable", "too many registrations from this address, try later"))
 		return
 	}
@@ -436,7 +437,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 		writeOAuthErr(w, http.StatusUnsupportedMediaType, newErr("invalid_request", "Content-Type must be application/json"))
 		return
 	}
-	if !h.approveLimit.Allow(ipKey(h.opts.ClientIP(r))) {
+	if !h.approveLimit.Allow(h.clientKey(r)) {
 		writeOAuthErr(w, http.StatusTooManyRequests, newErr("temporarily_unavailable", "too many attempts from this address, try again later"))
 		return
 	}
@@ -500,7 +501,7 @@ func (h *Handler) checkRoom(k protocol.Keys, clientID string) *oauthErr {
 	case err != nil:
 		return newErr("invalid_request", "Room not found on this relay: it expired, was closed, or the link is wrong.")
 	}
-	if !keyOpensAny(k, recent) {
+	if ok, _ := keyCheck(k, recent); !ok {
 		return newErr("invalid_request", "The message key does not match this room.")
 	}
 	h.mu.Lock()
@@ -628,7 +629,8 @@ func (h *Handler) issue(pc *pendingCode) (string, *grant, *oauthErr) {
 	if err != nil || resp.Closed {
 		return "", nil, newErr("invalid_grant", "the room is no longer available")
 	}
-	if !keyOpensAny(pc.keys, recent) {
+	ok, verified := keyCheck(pc.keys, recent)
+	if !ok {
 		return "", nil, newErr("invalid_grant", "the message key does not match this room")
 	}
 	name := pc.name
@@ -656,7 +658,7 @@ func (h *Handler) issue(pc *pendingCode) (string, *grant, *oauthErr) {
 		expires:     expires,
 		sessions:    map[string]*session{},
 		lastUsed:    now,
-		keyVerified: len(recent) > 0,
+		keyVerified: verified,
 	}
 	tok := randomToken()
 	var closing []*session
@@ -766,22 +768,18 @@ func reservedName(s string) bool {
 	return b.String() == strings.ReplaceAll(NoticeFrom, ".", "")
 }
 
-// ipKey is the rate-limit key for a client address: IPv4 as is, IPv6 by
-// its /64 (one customer's allocation). Anything unparseable is used as is.
-func ipKey(ip string) string {
+// clientKey is the rate-limit key for r: Options.ClientIP's result, with a
+// bare address reduced to ratelimit.Key (IPv4 as is, IPv6 by its /64).
+func (h *Handler) clientKey(r *http.Request) string { return limitKey(h.opts.ClientIP(r)) }
+
+// limitKey maps an address to its ratelimit.Key; anything else (already a
+// prefix key, or not an IP) is used as is.
+func limitKey(ip string) string {
 	a, err := netip.ParseAddr(ip)
 	if err != nil {
 		return ip
 	}
-	a = a.WithZone("").Unmap()
-	if a.Is4() {
-		return a.String()
-	}
-	p, err := a.Prefix(64)
-	if err != nil {
-		return ip
-	}
-	return p.String()
+	return ratelimit.Key(a, ratelimit.DefaultIPv6Prefix)
 }
 
 func displayName(s string) string {

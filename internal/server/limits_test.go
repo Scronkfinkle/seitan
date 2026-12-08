@@ -341,3 +341,43 @@ func TestMessageSizeLimit(t *testing.T) {
 		t.Fatalf("relay over limit: %d %s", code, body)
 	}
 }
+
+// MaxLists caps reads in flight across all clients: beyond it, 503.
+func TestMaxLists(t *testing.T) {
+	_, ts, c := relay(t, server.Options{Limits: server.DefaultLimits, MaxLists: 2})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Each from its own client, so only the global cap applies.
+			// Retry if the probe below briefly holds a slot.
+			for ctx.Err() == nil {
+				req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/rooms/"+c.Secret.RoomID()+"/messages?after=0&wait=30", nil)
+				req.Header.Set("Authorization", "Bearer "+c.Secret.AccessToken())
+				req.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d", i+1))
+				res, err := ts.Client().Do(req)
+				if err != nil {
+					return
+				}
+				res.Body.Close()
+				if res.StatusCode != http.StatusServiceUnavailable {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	waitFor(t, "503 for a third read", func() bool {
+		code, _ := roomReq(t, ts, c, "GET", "/messages?after=0", "198.51.100.1", nil)
+		return code == http.StatusServiceUnavailable
+	})
+	cancel()
+	wg.Wait()
+	waitFor(t, "slots released", func() bool {
+		code, _ := roomReq(t, ts, c, "GET", "/messages?after=0", "198.51.100.1", nil)
+		return code == 200
+	})
+}

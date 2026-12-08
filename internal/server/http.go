@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"seitan.chat/internal/protocol"
@@ -66,6 +67,9 @@ type Options struct {
 	// ListsPerIP caps simultaneous message reads and long-polls per client
 	// IP (default 20).
 	ListsPerIP int
+	// MaxLists caps simultaneous message reads and long-polls across all
+	// clients (default 2000); beyond it reads get 503.
+	MaxLists int
 }
 
 // Defaults for the per-client limits in Options.
@@ -74,6 +78,7 @@ const (
 	DefaultPostBurst        = 50
 	DefaultPostBytesPerHour = 32 << 20
 	DefaultListsPerIP       = 20
+	DefaultMaxLists         = 2000
 )
 
 type Server struct {
@@ -89,6 +94,8 @@ type Server struct {
 	postRL    *ratelimit.Bucket
 	postBytes *ratelimit.Bucket
 	lists     *ratelimit.Concurrency
+	// allLists counts in-flight reads across all clients.
+	allLists atomic.Int64
 	// remote serves the hosted (not end-to-end encrypted) MCP endpoint and
 	// its OAuth authorization server.
 	remote *remotemcp.Handler
@@ -125,7 +132,10 @@ func New(opts Options) (*Server, error) {
 	if opts.ListsPerIP == 0 {
 		opts.ListsPerIP = DefaultListsPerIP
 	}
-	if opts.PostsPerSecond < 0 || opts.PostBurst < 1 || opts.PostBytesPerHour < protocol.MaxCiphertext || opts.ListsPerIP < 1 {
+	if opts.MaxLists == 0 {
+		opts.MaxLists = DefaultMaxLists
+	}
+	if opts.PostsPerSecond < 0 || opts.PostBurst < 1 || opts.PostBytesPerHour < protocol.MaxCiphertext || opts.ListsPerIP < 1 || opts.MaxLists < 1 {
 		return nil, fmt.Errorf("post and list limits must be positive, and the hourly post byte budget at least one maximal message (%d)", protocol.MaxCiphertext)
 	}
 	replays, err := NewReplayStore(opts.Replays, opts.ReplayDir)
@@ -146,6 +156,17 @@ func New(opts Options) (*Server, error) {
 	}
 	ro := opts.Remote
 	ro.PublicURL, ro.Version, ro.ClientIP = opts.PublicURL, opts.Version, s.clientIP
+	// Hosted agents post in-process, not through s.post: give each grant
+	// the same limits a client IP gets, unless set explicitly.
+	if ro.PostsPerSecond == 0 {
+		ro.PostsPerSecond = opts.PostsPerSecond
+	}
+	if ro.PostBurst == 0 {
+		ro.PostBurst = opts.PostBurst
+	}
+	if ro.PostBytesPerHour == 0 {
+		ro.PostBytesPerHour = opts.PostBytesPerHour
+	}
 	remote, err := remotemcp.New(s.store, ro)
 	if err != nil {
 		return nil, err
@@ -305,6 +326,13 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.lists.Release(ip) // held until the response is written
+	if s.allLists.Add(1) > int64(s.opts.MaxLists) {
+		s.allLists.Add(-1)
+		w.Header().Set("Retry-After", "5")
+		httpErr(w, http.StatusServiceUnavailable, "the relay is serving too many reads right now; try again shortly")
+		return
+	}
+	defer s.allLists.Add(-1)
 	resp, err := s.store.List(r.PathValue("id"), bearer(r), after, wait, r.Context().Done())
 	if err != nil {
 		if r.Context().Err() != nil {

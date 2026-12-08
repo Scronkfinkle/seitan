@@ -196,17 +196,20 @@ async function enterRoom(secret) {
 
   let first = true;
   let checkName = true;
+  // Names other senders used, collected over the whole history until the
+  // name check below has run.
+  const others = new Set();
   while (alive) {
     try {
       // The first request returns at once, so expiry and close_protected
-      // show up even in an empty room; after that, long-poll.
-      const res = await client.list(after, first ? 0 : 50);
+      // show up even in an empty room; after that, long-poll (but not
+      // while paging through history).
+      const res = await client.list(after, first || checkName ? 0 : 50);
       first = false;
       closeProtected = !!res.close_protected;
       $("expiry").textContent = res.never_expires
         ? "never expires"
         : `expires ${relTime(new Date(res.expires_at))}`;
-      const others = new Set(); // names other senders used in this batch
       for (const m of res.messages) {
         // Advance first: a message we can't read must not be fetched again.
         after = m.seq;
@@ -225,7 +228,7 @@ async function enterRoom(secret) {
           env.bad = env.malformed = true;
           renderMalformed(m);
         }
-        if (!env.bad && own !== "mine") others.add(env.from);
+        if (checkName && !env.bad && own !== "mine") others.add(env.from);
         // Unreadable messages are left out of replays.
         if (!env.bad) {
           history.push({
@@ -238,9 +241,11 @@ async function enterRoom(secret) {
           });
         }
       }
-      // Entering the room: if someone else already goes by our saved name,
-      // post as name-2 (only here: later namesakes are told apart by tag).
-      if (checkName) {
+      // Entering the room: if someone else already goes by our saved name
+      // anywhere in the history (all pages, until the relay stops saying
+      // `more`), post as name-2 (only here: later namesakes are told apart
+      // by tag).
+      if (checkName && !res.more) {
         checkName = false;
         const mine = $("name").value || "human";
         const name = freeName(mine, others);
