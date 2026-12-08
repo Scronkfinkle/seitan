@@ -15,7 +15,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          # ship binaries built with the current, supported Go release
+          go-version: stable
       - name: test
         run: go vet ./... && go test ./...
       - name: build
@@ -39,7 +40,7 @@ jobs:
             fi
             rm -rf "dist/$name"
           done
-          (cd dist && sha256sum * > SHA256SUMS)
+          (cd dist && sha256sum -- * > SHA256SUMS)
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
