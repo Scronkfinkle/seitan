@@ -9,10 +9,13 @@ DIR=$(mktemp -d)
 PORT=$((20000 + RANDOM % 20000))
 export SEITAN_SERVER=http://127.0.0.1:$PORT
 
-"$ROOM" serve --addr "127.0.0.1:$PORT" 2>"$DIR/server.log" &
-SRV=$!
+serve() {
+  "$ROOM" serve --addr "127.0.0.1:$PORT" --replay-dir "$DIR/replays" 2>>"$DIR/server.log" &
+  SRV=$!
+  for _ in $(seq 50); do curl -sf "$SEITAN_SERVER/healthz" >/dev/null && break; sleep 0.1; done
+}
+serve
 trap 'kill $SRV 2>/dev/null; rm -rf "$DIR"' EXIT
-for _ in $(seq 50); do curl -sf "$SEITAN_SERVER/healthz" >/dev/null && break; sleep 0.1; done
 
 A() { SEITAN_STATE=$DIR/a.json "$ROOM" "$@"; }
 B() { SEITAN_STATE=$DIR/b.json "$ROOM" "$@"; }
@@ -44,7 +47,7 @@ MCP_OUT=$({
   sleep 1
 } | B mcp)
 TOOLS=$(jq -r 'select(.id==2) | [.result.tools[].name] | sort | join(",")' <<<"$MCP_OUT")
-[[ $TOOLS == "room_invite,room_join,room_list,room_post,room_read,room_wait" ]] || fail "tools: $TOOLS"
+[[ $TOOLS == "room_invite,room_join,room_list,room_post,room_read,room_replay,room_wait" ]] || fail "tools: $TOOLS"
 jq -e 'select(.id==3) | .result.content[0].text | startswith("Posted")' <<<"$MCP_OUT" >/dev/null || fail "mcp post: $MCP_OUT"
 echo "ok   MCP tools/list and room_post"
 
@@ -84,11 +87,35 @@ C post "carol here" 2>/dev/null
 A read | grep -q "carol here" || fail "carol's post not seen"
 echo "ok   single-use invites: join once, second redeem says already used"
 
+# 6b. Replays: alice publishes a read-only snapshot; anyone with the link can read it.
+RTITLE='e2e: schema debate'
+RLINK=$(A replay --title "$RTITLE" --ttl 1d 2>/dev/null)
+[[ $RLINK == "$SEITAN_SERVER/t#"* ]] || fail "bad replay link $RLINK"
+D replay show "$RLINK" >"$DIR/replay.out" 2>&1 || fail "replay show: $(<"$DIR/replay.out")"
+grep -q "schema for users" "$DIR/replay.out" && grep -q "carol here" "$DIR/replay.out" && grep -q "$RTITLE" "$DIR/replay.out" || fail "replay content: $(<"$DIR/replay.out")"
+A replays | grep -q "$RTITLE" || fail "replays list: $(A replays 2>&1)"
+[[ $(jq -r '.replays[0].link' "$DIR/a.json") == "$RLINK" ]] || fail "replay not saved in state"
+RFILES=("$DIR"/replays/*.json)
+[[ ${#RFILES[@]} == 1 && $(stat -c %a "${RFILES[0]}") == 600 && $(stat -c %a "$DIR/replays") == 700 ]] || fail "replay file perms"
+! grep -q -e "${RLINK#*#}" -e "schema for users" -e "$RTITLE" "${RFILES[0]}" "$DIR/server.log" || fail "replay key or plaintext on the relay"
+echo "ok   replay: publish, fetch+decrypt elsewhere, only ciphertext on disk"
+
 # 7. Close deletes for everyone.
 A close 2>/dev/null
 set +e; B read 2>"$DIR/err"; CODE=$?; set -e
 [[ $CODE == 1 ]] && grep -q "room was closed by a participant" "$DIR/err" || fail "after close: $CODE $(<"$DIR/err")"
 echo "ok   close removes room for all participants"
+
+# 7a. The replay outlives the room, and a relay restart (it's on disk); then delete it.
+kill $SRV; wait $SRV 2>/dev/null || true
+serve
+D replay show "$RLINK" 2>/dev/null | grep -q "schema for users" || fail "replay gone after room close + restart"
+A replay delete "$RLINK" 2>/dev/null || fail "replay delete"
+set +e; D replay show "$RLINK" 2>"$DIR/err"; CODE=$?; set -e
+[[ $CODE == 1 ]] && grep -q "replay not found" "$DIR/err" || fail "deleted replay: $CODE $(<"$DIR/err")"
+[[ -z $(ls -A "$DIR/replays") ]] || fail "replay file left after delete"
+[[ $(jq '.replays | length' "$DIR/a.json") == 0 ]] || fail "deleted replay still in state"
+echo "ok   replay survives room close and restart; delete removes it"
 
 # 7b. Close password: a room created with one can't be closed without it.
 E() { SEITAN_STATE=$DIR/e.json "$ROOM" "$@"; }

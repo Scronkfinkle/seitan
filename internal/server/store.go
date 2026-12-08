@@ -233,6 +233,16 @@ func (s *Store) dropInvitesLocked(r *room) {
 	clear(r.invites)
 }
 
+// CheckAccess reports whether token opens room id, with the same errors
+// (and the same indistinguishability) as every other room operation. A room
+// kept readable after closing (KeepClosed) passes.
+func (s *Store) CheckAccess(id, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.authLocked(id, token)
+	return err
+}
+
 func (s *Store) Post(id, token, ct string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

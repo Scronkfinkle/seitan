@@ -1,5 +1,7 @@
-import { api, newSecret, newSenderId, openRoom } from "./room.js";
-import { parse as parseMarkdown, safeHref } from "./markdown.js";
+import { api, deleteReplay, newSecret, newSenderId, openRoom } from "./room.js";
+import { NOTICE_FROM, messageElement, relTime } from "./render.js";
+
+export { authorClass } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 const origin = location.origin;
@@ -98,6 +100,9 @@ async function enterRoom(secret) {
   $("remote-mcp").value = `${origin}/mcp`;
   const inviter = invitePanel(client, secret);
   $("invite-btn").addEventListener("click", inviter);
+  // Everything decrypted so far, oldest first: what a replay snapshots.
+  const history = [];
+  replayPanel(client, room.roomId, history);
 
   // Per-tab identity, so own messages can be styled.
   const idKey = `seitan:${room.roomId}:sid`;
@@ -161,7 +166,18 @@ async function enterRoom(secret) {
         : `expires ${relTime(new Date(res.expires_at))}`;
       for (const m of res.messages) {
         after = m.seq;
-        render(m, await decrypt(room, m), sid);
+        const env = await decrypt(room, m);
+        render(m, env, sid);
+        // Undecryptable messages are left out of replays.
+        if (!env.bad) {
+          history.push({
+            seq: m.seq,
+            from: String(env.from ?? ""),
+            body: String(env.body ?? ""),
+            at: new Date(env.at || m.received_at).toISOString(),
+            notice: env.from === NOTICE_FROM,
+          });
+        }
       }
     } catch (err) {
       if (!alive) break; // we closed it ourselves; keep that message
@@ -305,6 +321,132 @@ function invitePanel(client, secret) {
   }
 }
 
+// --- Replays: publish a frozen, read-only snapshot of the conversation ---
+
+const REPLAYS_KEY = "seitan:replays";
+const DAY = 86400;
+
+function savedReplays() {
+  try {
+    const list = JSON.parse(localStorage.getItem(REPLAYS_KEY) ?? "[]");
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveReplays(list) {
+  localStorage.setItem(REPLAYS_KEY, JSON.stringify(list));
+}
+
+const dateFmt = (d) => d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+
+// replayPanel wires up #replay-details: lifetime choices from /api/info,
+// publishing a snapshot of `history`, and the "Your replays" list kept in
+// this browser's localStorage (link + delete token) for this room.
+function replayPanel(client, roomId, history) {
+  const showError = (msg) => {
+    $("replay-error").textContent = msg ?? "";
+    $("replay-error").hidden = !msg;
+  };
+  fetch(`${origin}/api/info`)
+    .then((r) => (r.ok ? r.json() : {}))
+    .catch(() => ({}))
+    .then((info) => {
+      if (info.replays_enabled === false) return;
+      const max = info.replay_max_ttl_seconds || 30 * DAY;
+      const select = $("replay-ttl");
+      for (const [secs, label] of [
+        [DAY, "1 day"],
+        [7 * DAY, "7 days"],
+        [30 * DAY, "30 days"],
+      ]) {
+        if (secs <= max) select.append(new Option(label, String(secs), false, secs === 7 * DAY));
+      }
+      if (info.replay_permanent_allowed) select.append(new Option("never", "-1"));
+      if (!select.options.length) select.append(new Option("relay default", "0"));
+      $("replay-details").hidden = false;
+      listMine();
+    });
+
+  $("replay-btn").addEventListener("click", async () => {
+    showError(null);
+    if (!history.length) return showError("Nothing to share yet: the room has no messages.");
+    const title = $("replay-title").value.trim();
+    const snapshot = { v: 1, title: title || null, published_at: new Date().toISOString(), messages: history.slice() };
+    $("replay-btn").disabled = true;
+    try {
+      const { link, replayId, deleteToken, info } = await client.publishReplay(snapshot, Number($("replay-ttl").value));
+      const expires = info.never_expires ? null : info.expires_at;
+      const n = snapshot.messages.length;
+      saveReplays([
+        ...savedReplays(),
+        { id: replayId, link, deleteToken, title: title || null, roomId, publishedAt: snapshot.published_at, expiresAt: expires, messages: n },
+      ]);
+      $("replay-result").hidden = false;
+      $("replay-link").value = link;
+      $("replay-open").href = link;
+      $("replay-status").textContent =
+        `Frozen snapshot of ${n} message${n === 1 ? "" : "s"}: later messages aren't included. ` +
+        (expires ? `Expires ${dateFmt(new Date(expires))}.` : "Never expires.");
+      $("replay-btn").textContent = "Publish again";
+      listMine();
+    } catch (err) {
+      showError(`Couldn't publish: ${err.message}`);
+    } finally {
+      $("replay-btn").disabled = false;
+    }
+  });
+
+  function listMine() {
+    const now = Date.now();
+    // Forget expired ones while we're here.
+    const all = savedReplays().filter((r) => !r.expiresAt || new Date(r.expiresAt).getTime() > now);
+    saveReplays(all);
+    const mine = all.filter((r) => r.roomId === roomId).reverse();
+    const list = $("my-replays-list");
+    list.replaceChildren();
+    $("my-replays").hidden = !mine.length;
+    for (const r of mine) {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = r.link;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = r.title || "untitled replay";
+      const meta = document.createElement("span");
+      meta.className = "meta";
+      const n = r.messages ?? "?";
+      meta.textContent = `${dateFmt(new Date(r.publishedAt))} · ${n} msg${n === 1 ? "" : "s"} · ${
+        r.expiresAt ? `expires ${dateFmt(new Date(r.expiresAt))}` : "never expires"
+      }`;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "danger small";
+      del.textContent = "delete";
+      del.setAttribute("aria-label", `Delete replay: ${r.title || "untitled"}`);
+      del.addEventListener("click", async () => {
+        if (!confirm("Delete this replay? The link stops working for everyone.")) return;
+        del.disabled = true;
+        try {
+          await deleteReplay(origin, r.id, r.deleteToken);
+        } catch (err) {
+          // 404: already expired or deleted; just forget it.
+          if (err.status !== 404) {
+            del.disabled = false;
+            return showError(`Couldn't delete: ${err.message}`);
+          }
+        }
+        saveReplays(savedReplays().filter((x) => x.id !== r.id));
+        if ($("replay-link").value === r.link) $("replay-result").hidden = true;
+        listMine();
+      });
+      li.append(a, meta, del);
+      list.append(li);
+    }
+  }
+}
+
 async function decrypt(room, m) {
   try {
     return await room.open(m.ciphertext);
@@ -313,78 +455,20 @@ async function decrypt(room, m) {
   }
 }
 
-// The display name the relay uses for its own notices (internal/remotemcp
-// NoticeFrom). Anyone can pick this name, so the styling only sets the
-// message apart; it doesn't vouch for it.
-const NOTICE_FROM = "seitan.chat";
-const AUTHOR_COLOURS = 6; // .who-0 .. .who-5 in style.css
-
-// authorClass maps a display name to one of a few colours, the same in every
-// browser, so participants are easy to tell apart at a glance.
-export function authorClass(name) {
-  let h = 0x811c9dc5; // FNV-1a
-  for (const ch of String(name ?? "")) {
-    h ^= ch.codePointAt(0);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return `who-${h % AUTHOR_COLOURS}`;
-}
-
 function render(m, env, mySid) {
   $("empty").hidden = true;
   const log = $("log");
   // Follow new messages only if the reader is already at the bottom.
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  const el = document.createElement("article");
-  el.className = "msg";
-  if (env.bad) el.classList.add("bad");
-  else if (env.sid === mySid) el.classList.add("mine");
-  else if (env.from === NOTICE_FROM) el.classList.add("notice");
-  else el.classList.add(authorClass(env.from));
-  const head = document.createElement("div");
-  head.className = "head";
-  const from = document.createElement("span");
-  from.className = "from";
-  from.textContent = env.from;
-  const at = document.createElement("time");
-  at.textContent = new Date(env.at || m.received_at).toLocaleTimeString();
-  at.title = `#${m.seq}`;
-  head.append(from);
-  if (el.classList.contains("mine")) {
-    const you = document.createElement("span");
-    you.className = "you";
-    you.textContent = "you";
-    head.append(you);
-  }
-  head.append(at);
-  // Message content is attacker-controlled: never innerHTML. The raw view is
-  // textContent; the rendered view is built node by node from the parser's AST.
-  const raw = document.createElement("pre");
-  raw.className = "raw";
-  raw.textContent = env.body;
-  if (env.bad) {
-    el.append(head, raw);
-  } else {
-    const body = document.createElement("div");
-    body.className = "md";
-    body.append(renderBlocks(parseMarkdown(String(env.body ?? ""))));
-    raw.hidden = true;
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "raw-toggle";
-    toggle.textContent = "raw";
-    toggle.title = "Show exactly what was sent";
-    toggle.setAttribute("aria-pressed", "false");
-    toggle.addEventListener("click", () => {
-      const showRaw = raw.hidden;
-      raw.hidden = !showRaw;
-      body.hidden = showRaw;
-      toggle.textContent = showRaw ? "rendered" : "raw";
-      toggle.setAttribute("aria-pressed", String(showRaw));
-    });
-    head.append(toggle);
-    el.append(head, body, raw);
-  }
+  const el = messageElement({
+    seq: m.seq,
+    from: env.from,
+    body: env.body,
+    at: env.at || m.received_at,
+    bad: env.bad,
+    mine: !env.bad && env.sid === mySid,
+    notice: env.from === NOTICE_FROM,
+  });
   log.append(el);
   if (atBottom || el.classList.contains("mine")) {
     const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -392,149 +476,7 @@ function render(m, env, mySid) {
   }
 }
 
-// Builds DOM from web/markdown.js's AST using only createElement and
-// textContent. Element names come from fixed tables, never from content.
-function renderBlocks(blocks) {
-  const frag = document.createDocumentFragment();
-  for (const b of blocks) {
-    let el;
-    switch (b.type) {
-      case "para":
-        el = document.createElement("p");
-        el.append(renderInline(b.children));
-        break;
-      case "heading":
-        el = document.createElement(["h1", "h2", "h3"][Math.min(Math.max(b.level, 1), 3) - 1]);
-        el.append(renderInline(b.children));
-        break;
-      case "code": {
-        el = document.createElement("figure");
-        el.className = "codeblock";
-        if (b.lang) {
-          const cap = document.createElement("figcaption");
-          cap.textContent = b.lang;
-          el.append(cap);
-        }
-        const pre = document.createElement("pre");
-        const code = document.createElement("code");
-        if (/^[\w-]+$/.test(b.lang)) code.className = `language-${b.lang}`;
-        code.textContent = b.text;
-        pre.append(code);
-        el.append(pre);
-        break;
-      }
-      case "quote":
-        el = document.createElement("blockquote");
-        el.append(renderBlocks(b.children));
-        break;
-      case "list":
-        el = document.createElement(b.ordered ? "ol" : "ul");
-        if (b.ordered && b.start !== 1) el.start = b.start;
-        b.items.forEach((item, k) => {
-          const li = document.createElement("li");
-          const done = b.tasks?.[k];
-          if (done === true || done === false) {
-            // Read-only: nobody can tick a box in someone else's message.
-            li.className = "task";
-            const box = document.createElement("input");
-            box.type = "checkbox";
-            box.checked = done;
-            box.disabled = true;
-            box.setAttribute("aria-label", done ? "done" : "not done");
-            li.append(box);
-          }
-          li.append(renderBlocks(item));
-          el.append(li);
-        });
-        break;
-      case "table": {
-        // Wide tables scroll inside this wrapper, not the whole message.
-        el = document.createElement("div");
-        el.className = "table-wrap";
-        el.tabIndex = 0; // keyboard-scrollable
-        const table = document.createElement("table");
-        const row = (cells, tag) => {
-          const tr = document.createElement("tr");
-          cells.forEach((cell, k) => {
-            const td = document.createElement(tag);
-            const a = b.align[k];
-            if (a === "left" || a === "center" || a === "right") td.className = `align-${a}`;
-            td.append(renderInline(cell));
-            tr.append(td);
-          });
-          return tr;
-        };
-        const thead = document.createElement("thead");
-        thead.append(row(b.head, "th"));
-        const tbody = document.createElement("tbody");
-        for (const r of b.rows) tbody.append(row(r, "td"));
-        table.append(thead, tbody);
-        el.append(table);
-        break;
-      }
-      case "hr":
-        el = document.createElement("hr");
-        break;
-      default:
-        continue;
-    }
-    frag.append(el);
-  }
-  return frag;
-}
-
-function renderInline(nodes) {
-  const frag = document.createDocumentFragment();
-  for (const n of nodes) {
-    switch (n.type) {
-      case "text":
-        frag.append(document.createTextNode(n.text));
-        break;
-      case "br":
-        frag.append(document.createElement("br"));
-        break;
-      case "code": {
-        const c = document.createElement("code");
-        c.textContent = n.text;
-        frag.append(c);
-        break;
-      }
-      case "strong":
-      case "em":
-      case "del": {
-        const e = document.createElement({ strong: "strong", em: "em", del: "del" }[n.type]);
-        e.append(renderInline(n.children));
-        frag.append(e);
-        break;
-      }
-      case "link": {
-        const href = safeHref(n.href); // re-check: defence in depth
-        if (!href) {
-          frag.append(renderInline(n.children));
-          break;
-        }
-        const a = document.createElement("a");
-        a.href = href;
-        a.rel = "noopener noreferrer nofollow";
-        a.target = "_blank";
-        a.title = href;
-        a.append(renderInline(n.children));
-        frag.append(a);
-        break;
-      }
-    }
-  }
-  return frag;
-}
-
 function setError(msg) {
   $("room-error").hidden = !msg;
   $("room-error").textContent = msg ?? "";
-}
-
-function relTime(d) {
-  const mins = Math.round((d - Date.now()) / 60000);
-  if (mins < 60) return `in ${mins}m`;
-  const h = Math.round(mins / 60);
-  return h < 48 ? `in ${h}h` : `in ${Math.round(h / 24)}d`;
 }

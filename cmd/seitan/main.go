@@ -60,9 +60,19 @@ Agents (or humans):
                                       block until someone else posts; exit 2 on timeout
   seitan mcp   [-r A]                   run as an MCP server over stdio
 
+Sharing the result:
+  seitan replay  [-r A] [--title T] [--ttl 1d|7d|30d|never]
+                                      publish a read-only snapshot of the room, print its link
+                                      (anyone with the link can read it; nobody can post)
+  seitan replay show LINK             print a replay's messages
+  seitan replay delete LINK|ID        delete a replay you published
+  seitan replays                      replays you published (with expiry)
+
 Operators:
   seitan serve [--addr :8080] [--public-url https://seitan.chat] [--trust-proxy]
                [--allow-no-expiry] [--keep-closed]
+               [--replay-dir DIR] [--replay-max-ttl 720h] [--allow-permanent-replays]
+               [--replay-max-bytes 8388608] [--no-replays]
 
 Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
 default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json),
@@ -83,6 +93,7 @@ func main() {
 		"new": cmdNew, "join": cmdJoin, "list": cmdList, "ls": cmdList, "link": cmdLink,
 		"invite": cmdInvite, "invites": cmdInvites,
 		"leave": cmdLeave, "close": cmdClose, "post": cmdPost, "read": cmdRead, "wait": cmdWait,
+		"replay": cmdReplay, "replays": cmdReplays,
 		"mcp": cmdMCP, "serve": cmdServe,
 	}
 	switch cmd {
@@ -483,8 +494,16 @@ func cmdServe(ctx context.Context, args []string) error {
 	goModule := fs.String("go-module", "", `answer "go get" vanity lookups for this module path (e.g. seitan.chat); off when empty`)
 	goRepo := fs.String("go-repo", "https://github.com/Scronkfinkle/seitan", "source repo for --go-module")
 	publicURL := fs.String("public-url", envOr("SEITAN_PUBLIC_URL", ""), "public origin of this relay, e.g. https://seitan.chat: the hosted MCP's OAuth issuer and resource URL (default http://localhost:<port from --addr>)")
+	replayDir := fs.String("replay-dir", envOr("SEITAN_REPLAY_DIR", ""), "keep published replays in this directory so they survive restarts (only ciphertext is written); in memory only when empty")
+	replayMaxTTL := fs.Duration("replay-max-ttl", server.DefaultReplayLimits.MaxTTL, "longest lifetime a published replay may have")
+	permanentReplays := fs.Bool("allow-permanent-replays", false, "let clients publish replays that never expire")
+	replayMaxBytes := fs.Int("replay-max-bytes", server.DefaultReplayLimits.MaxBytes, "largest replay accepted (encoded ciphertext bytes)")
+	noReplays := fs.Bool("no-replays", false, "refuse new replays (existing ones stay readable)")
 	parse(fs, args)
 
+	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 {
+		return errors.New("--replay-max-ttl and --replay-max-bytes must be positive")
+	}
 	public := *publicURL
 	if public == "" {
 		public = defaultPublicURL(*addr)
@@ -492,10 +511,16 @@ func cmdServe(ctx context.Context, args []string) error {
 	limits := server.DefaultLimits
 	limits.AllowNoExpiry = *allowNoExpiry
 	limits.KeepClosed = *keepClosed
+	replays := server.DefaultReplayLimits
+	replays.MaxTTL = *replayMaxTTL
+	replays.AllowPermanent = *permanentReplays
+	replays.MaxBytes = *replayMaxBytes
+	replays.Disabled = *noReplays
 	s, err := server.New(server.Options{
 		Limits: limits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour,
 		GoImport:  server.GoImport{Module: *goModule, Repo: *goRepo},
 		PublicURL: public, Version: version,
+		Replays: replays, ReplayDir: *replayDir,
 	})
 	if err != nil {
 		return err

@@ -183,20 +183,86 @@ export async function redeemInvite(base, kB64) {
   return openInvite(kB64, data.ciphertext);
 }
 
+// --- Replays (protocol/replay.go) ---
+// A replay key K lives in the fragment of {origin}/t#<K>. The relay only
+// ever sees the replay id and the snapshot encrypted under the content key.
+
+export const newReplayKey = newSecret;
+
+async function replayKeys(kB64) {
+  let k;
+  try {
+    k = parseSecret(kB64);
+  } catch {
+    throw new Error("invalid replay key");
+  }
+  const id = b64url(await hkdf(k, "seitan/v1/replay-id", 16));
+  const raw = await hkdf(k, "seitan/v1/replay-key", 32);
+  const key = await subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  return { id, key };
+}
+
+/** The public replay id for the base64url replay key. */
+export async function replayId(kB64) {
+  return (await replayKeys(kB64)).id;
+}
+
+/** Encrypt a snapshot (object, or raw UTF-8 bytes); returns { replayId, ciphertext }. */
+export async function sealReplay(kB64, snapshot) {
+  const { id, key } = await replayKeys(kB64);
+  const pt = snapshot instanceof Uint8Array ? snapshot : enc.encode(JSON.stringify(snapshot));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: enc.encode(id) }, key, pt));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(nonce);
+  out.set(ct, 12);
+  return { replayId: id, ciphertext: b64url(out) };
+}
+
+/** Decrypt a replay ciphertext to its snapshot object. Throws on a wrong key or unknown version. */
+export async function openReplay(kB64, ciphertext) {
+  const { id, key } = await replayKeys(kB64);
+  const raw = unb64url(ciphertext);
+  let pt;
+  try {
+    pt = await subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12), additionalData: enc.encode(id) }, key, raw.slice(12));
+  } catch {
+    throw new Error("replay failed authentication: the link is wrong or incomplete");
+  }
+  const snap = JSON.parse(dec.decode(pt));
+  if (snap?.v !== 1 || !Array.isArray(snap.messages)) throw new Error(`replay snapshot version ${snap?.v} not supported`);
+  return snap;
+}
+
+async function checked(res) {
+  if (res.ok) return res.status === 204 ? null : res.json();
+  let msg = res.statusText;
+  try {
+    msg = (await res.json()).error ?? msg;
+  } catch {}
+  const err = new Error(msg);
+  err.status = res.status;
+  throw err;
+}
+
+/** Fetch and decrypt the replay for key `kB64` from the relay at `base`: { snapshot, expiresAt|null }. 404 → err.status. */
+export async function fetchReplay(base, kB64) {
+  const id = await replayId(kB64);
+  const data = await fetch(`${base}/api/replays/${id}`).then(checked);
+  const snapshot = await openReplay(kB64, data.ciphertext);
+  return { snapshot, expiresAt: data.never_expires ? null : new Date(data.expires_at) };
+}
+
+/** Delete a published replay with its delete token. */
+export function deleteReplay(base, id, deleteToken) {
+  return fetch(`${base}/api/replays/${id}`, { method: "DELETE", headers: { "Seitan-Delete-Token": deleteToken } }).then(checked);
+}
+
 /** Thin HTTP client for the room API. `base` is the server origin. */
 export function api(base, room) {
   const auth = { Authorization: `Bearer ${room.accessToken}` };
   const url = (p) => `${base}/api/rooms/${room.roomId}${p}`;
-  async function check(res) {
-    if (res.ok) return res.status === 204 ? null : res.json();
-    let msg = res.statusText;
-    try {
-      msg = (await res.json()).error ?? msg;
-    } catch {}
-    const err = new Error(msg);
-    err.status = res.status;
-    throw err;
-  }
+  const check = checked;
   return {
     /** Create the room. A non-empty closePassword makes closing it require that password. */
     async create(ttlSeconds, closePassword = "") {
@@ -241,5 +307,21 @@ export function api(base, room) {
       return { link: `${base}/i#${k}`, info };
     },
     listInvites: () => fetch(url("/invites"), { headers: auth }).then(check),
+    /**
+     * Publish a read-only replay of `snapshot` (see protocol.Snapshot).
+     * ttlSeconds: 0 for the relay default, -1 for never (if allowed).
+     * Returns { link, replayId, deleteToken, info }; keep deleteToken to delete it later.
+     */
+    async publishReplay(snapshot, ttlSeconds = 0) {
+      const k = newReplayKey();
+      const { replayId, ciphertext } = await sealReplay(k, snapshot);
+      const deleteToken = b64url(crypto.getRandomValues(new Uint8Array(32)));
+      const info = await fetch(url("/replays"), {
+        method: "POST",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ replay_id: replayId, ciphertext, ttl_seconds: ttlSeconds, delete_hash: await hashToken(deleteToken) }),
+      }).then(check);
+      return { link: `${base}/t#${k}`, replayId, deleteToken, info };
+    },
   };
 }

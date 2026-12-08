@@ -44,6 +44,12 @@ type Options struct {
 	Remote remotemcp.Options
 	// GoImport enables vanity import paths for `go install`; off when empty.
 	GoImport GoImport
+	// Replays bounds published replays; ReplayDir, if set, persists them
+	// there (only ciphertext, expiry and delete hash). ReplaysPerHour limits
+	// publishing per client IP (default 30).
+	Replays        ReplayLimits
+	ReplayDir      string
+	ReplaysPerHour int
 }
 
 type Server struct {
@@ -52,6 +58,8 @@ type Server struct {
 	rl    *ratelimit.Limiter
 	// inviteRL limits invite creation per client IP.
 	inviteRL *ratelimit.Limiter
+	replays  *ReplayStore
+	replayRL *ratelimit.Limiter
 	// remote serves the hosted (not end-to-end encrypted) MCP endpoint and
 	// its OAuth authorization server.
 	remote *remotemcp.Handler
@@ -64,13 +72,22 @@ func New(opts Options) (*Server, error) {
 	if opts.InvitesPerHour == 0 {
 		opts.InvitesPerHour = 120
 	}
+	if opts.ReplaysPerHour == 0 {
+		opts.ReplaysPerHour = 30
+	}
 	if opts.PublicURL == "" {
 		opts.PublicURL = "http://localhost:8080"
+	}
+	replays, err := NewReplayStore(opts.Replays, opts.ReplayDir)
+	if err != nil {
+		return nil, err
 	}
 	s := &Server{
 		store: NewStore(opts.Limits), opts: opts,
 		rl:       ratelimit.New(opts.CreatesPerHour, time.Hour),
 		inviteRL: ratelimit.New(opts.InvitesPerHour, time.Hour),
+		replays:  replays,
+		replayRL: ratelimit.New(opts.ReplaysPerHour, time.Hour),
 	}
 	ro := opts.Remote
 	ro.PublicURL, ro.Version, ro.ClientIP = opts.PublicURL, opts.Version, s.clientIP
@@ -85,6 +102,9 @@ func New(opts Options) (*Server, error) {
 // Store exposes the in-memory store (for tests).
 func (s *Server) Store() *Store { return s.store }
 
+// Replays exposes the replay store (for tests).
+func (s *Server) Replays() *ReplayStore { return s.replays }
+
 // Remote exposes the hosted MCP handler (for tests).
 func (s *Server) Remote() *remotemcp.Handler { return s.remote }
 
@@ -98,6 +118,8 @@ func (s *Server) Run(done <-chan struct{}) {
 			s.store.Sweep()
 			s.rl.Sweep()
 			s.inviteRL.Sweep()
+			s.replays.Sweep()
+			s.replayRL.Sweep()
 			s.remote.Sweep()
 		case <-done:
 			return
@@ -114,6 +136,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{id}/invites", s.createInvite)
 	mux.HandleFunc("GET /api/rooms/{id}/invites", s.listInvites)
 	mux.HandleFunc("POST /api/invites/{id}/redeem", s.redeemInvite)
+	mux.HandleFunc("POST /api/rooms/{id}/replays", s.createReplay)
+	mux.HandleFunc("GET /api/replays/{id}", s.getReplay)
+	mux.HandleFunc("DELETE /api/replays/{id}", s.deleteReplay)
 	mux.HandleFunc("GET /api/info", s.info)
 	// Hosted MCP for browser agents at /mcp, plus its OAuth endpoints; see
 	// internal/remotemcp.
@@ -127,6 +152,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /r", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "index.html") })
 	mux.HandleFunc("GET /i", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "invite.html") })
 	mux.HandleFunc("GET /static/invite.html", http.NotFound) // served at /i
+	mux.HandleFunc("GET /t", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "replay.html") })
+	mux.HandleFunc("GET /static/replay.html", http.NotFound) // served at /t
 	mux.Handle("GET /static/", http.StripPrefix("/static/", files))
 
 	return securityHeaders(goGet(s.opts.GoImport, mux))
@@ -269,12 +296,80 @@ func (s *Server) redeemInvite(w http.ResponseWriter, r *http.Request) {
 // info tells clients which optional features this relay enables.
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	l := s.store.Limits()
+	rl := s.replays.Limits()
 	writeJSON(w, http.StatusOK, protocol.ServerInfo{
-		AllowNoExpiry:     l.AllowNoExpiry,
-		KeepClosed:        l.KeepClosed,
-		DefaultTTLSeconds: int(l.DefaultTTL.Seconds()),
-		MaxTTLSeconds:     int(l.MaxTTL.Seconds()),
+		AllowNoExpiry:          l.AllowNoExpiry,
+		KeepClosed:             l.KeepClosed,
+		DefaultTTLSeconds:      int(l.DefaultTTL.Seconds()),
+		MaxTTLSeconds:          int(l.MaxTTL.Seconds()),
+		ReplaysEnabled:         !rl.Disabled,
+		ReplayMaxTTLSeconds:    int(rl.MaxTTL.Seconds()),
+		ReplayDefaultTTLSecs:   int(rl.DefaultTTL.Seconds()),
+		ReplayPermanentAllowed: rl.AllowPermanent,
+		ReplayMaxBytes:         rl.MaxBytes,
 	})
+}
+
+// createReplay publishes a replay for a room. The room access token proves
+// membership; the replay itself is independent of the room afterwards.
+func (s *Server) createReplay(w http.ResponseWriter, r *http.Request) {
+	if s.replays.Limits().Disabled {
+		httpErr(w, http.StatusForbidden, ErrReplaysDisabled.Error())
+		return
+	}
+	// Check the room before reading a body of up to MaxBytes.
+	if err := s.store.CheckAccess(r.PathValue("id"), bearer(r)); err != nil {
+		storeErr(w, err)
+		return
+	}
+	var req protocol.CreateReplayRequest
+	if !readJSON(w, r, &req, int64(s.replays.Limits().MaxBytes)+4<<10) {
+		return
+	}
+	if !s.replayRL.Allow(s.clientIP(r)) {
+		httpErr(w, http.StatusTooManyRequests, "too many replays published, try later")
+		return
+	}
+	info, err := s.replays.Put(req.ReplayID, req.Ciphertext, req.DeleteHash, req.TTLSeconds)
+	if err != nil {
+		replayErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, info)
+}
+
+func (s *Server) getReplay(w http.ResponseWriter, r *http.Request) {
+	resp, err := s.replays.Get(r.PathValue("id"))
+	if err != nil {
+		replayErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) deleteReplay(w http.ResponseWriter, r *http.Request) {
+	if err := s.replays.Delete(r.PathValue("id"), r.Header.Get(protocol.DeleteTokenHeader)); err != nil {
+		replayErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func replayErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrReplayNotFound):
+		httpErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrWrongDeleteToken), errors.Is(err, ErrReplaysDisabled):
+		httpErr(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, ErrReplayTooLarge):
+		httpErr(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, ErrReplayTTL), errors.Is(err, ErrPermanentReplayOff), errors.Is(err, ErrBadReplay):
+		httpErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, errReplayStorageFailed):
+		httpErr(w, http.StatusInternalServerError, err.Error())
+	default:
+		storeErr(w, err)
+	}
 }
 
 func bearer(r *http.Request) string {

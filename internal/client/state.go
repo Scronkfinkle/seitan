@@ -39,6 +39,8 @@ func (m *Membership) Link() string { return protocol.Link(m.Server, m.Key()) }
 type State struct {
 	Default string                 `json:"default"`
 	Rooms   map[string]*Membership `json:"rooms"`
+	// Replays this client published (links and delete tokens).
+	Replays []*ReplayRecord `json:"replays,omitempty"`
 	path    string
 }
 

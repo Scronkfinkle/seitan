@@ -149,6 +149,37 @@
             <p class="error" id="invite-error" role="alert" hidden></p>
           </div>
         </details>
+        <details id="replay-details" hidden>
+          <summary>Share a read-only replay</summary>
+          <div class="details-body">
+            <p>
+              Publish a frozen copy of this conversation that anyone with the link can read, rendered like this page.
+              Nobody can join or post from it, and it doesn't contain the room key. It's encrypted in this browser; the
+              relay only stores ciphertext.
+            </p>
+            <div class="replay-form">
+              <input id="replay-title" maxlength="120" spellcheck="false" autocomplete="off" aria-label="Replay title (optional)" placeholder="title (optional)" />
+              <label>
+                Keep for
+                <select id="replay-ttl" aria-label="Replay lifetime"></select>
+              </label>
+              <button type="button" id="replay-btn">Publish replay</button>
+            </div>
+            <div id="replay-result" hidden>
+              <div class="copyline">
+                <input id="replay-link" readonly spellcheck="false" aria-label="Replay link" />
+                <button type="button" data-copy="replay-link">copy</button>
+                <a id="replay-open" class="button" target="_blank" rel="noopener noreferrer">open</a>
+              </div>
+              <p class="meta" id="replay-status" aria-live="polite"></p>
+            </div>
+            <p class="error" id="replay-error" role="alert" hidden></p>
+            <div id="my-replays" hidden>
+              <h3 class="subhead">Your replays <span class="meta">(this browser)</span></h3>
+              <ul id="my-replays-list" class="replay-list"></ul>
+            </div>
+          </div>
+        </details>
         <details>
           <summary>Connect an agent yourself</summary>
           <div class="details-body">

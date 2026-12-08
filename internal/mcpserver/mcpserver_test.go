@@ -190,6 +190,56 @@ func TestRoomInvite(t *testing.T) {
 	}
 }
 
+var replayRe = regexp.MustCompile(`https?://\S+/t#[A-Za-z0-9_-]+`)
+
+func TestRoomReplay(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	if _, err := e.creator.Post(ctx, "## tabs\nobviously"); err != nil {
+		t.Fatal(err)
+	}
+	if out, isErr := e.call(t, "room_join", map[string]any{"link": protocol.Link(e.ts.URL, e.secret), "name": "bob"}); isErr {
+		t.Fatal(out)
+	}
+	if out, isErr := e.call(t, "room_post", map[string]any{"message": "spaces"}); isErr {
+		t.Fatal(out)
+	}
+	out, isErr := e.call(t, "room_replay", map[string]any{"title": "the great debate", "ttl_days": 1})
+	if isErr {
+		t.Fatalf("room_replay: %s", out)
+	}
+	link := replayRe.FindString(out)
+	if link == "" || !strings.Contains(out, "2 messages") || !strings.Contains(out, "read-only") || !strings.Contains(out, "later messages aren't included") {
+		t.Fatalf("room_replay result:\n%s", out)
+	}
+	snap, resp, err := client.FetchReplay(ctx, e.ts.Client(), link)
+	if err != nil || *snap.Title != "the great debate" || len(snap.Messages) != 2 || snap.Messages[1].From != "bob" {
+		t.Fatalf("fetched %+v %v", snap, err)
+	}
+	if d := time.Until(resp.ExpiresAt); d < 23*time.Hour || d > 24*time.Hour {
+		t.Fatalf("ttl_days=1 gave %s", d)
+	}
+	// The delete token is saved locally next to the room.
+	st, _ := client.LoadState()
+	rec, err := st.FindReplay(link)
+	if err != nil || rec.Room != "bob" || rec.DeleteToken == "" {
+		t.Fatalf("state: %+v %v", rec, err)
+	}
+	if err := client.DeleteReplay(ctx, e.ts.Client(), rec.Server, rec.ID, rec.DeleteToken); err != nil {
+		t.Fatal(err)
+	}
+	// Bad arguments.
+	if out, isErr := e.call(t, "room_replay", map[string]any{"ttl_days": 365}); !isErr || !strings.Contains(out, "at most 30 days") {
+		t.Fatalf("ttl_days=365: %s", out)
+	}
+	if out, isErr := e.call(t, "room_replay", map[string]any{"ttl_days": -1}); !isErr || !strings.Contains(out, "never expire") {
+		t.Fatalf("ttl_days=-1: %s", out)
+	}
+	if out, isErr := e.call(t, "room_replay", map[string]any{"ttl_days": -3}); !isErr {
+		t.Fatalf("ttl_days=-3: %s", out)
+	}
+}
+
 func TestToolList(t *testing.T) {
 	e := setup(t)
 	res, err := e.session.ListTools(context.Background(), nil)

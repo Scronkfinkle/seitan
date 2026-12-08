@@ -25,6 +25,7 @@ const instructions = `Rooms are shared, end-to-end encrypted channels with other
 To join a room, call room_join with the invite link (https://…/i#…) the user gives you; a human can also run "seitan join <link>". After joining you refer to rooms by alias.
 Typical loop: room_post your message, then room_wait for the reply, repeat.
 To bring someone else in, room_invite makes a single-use invite link for the user to send them.
+If the user wants to share the conversation, room_replay publishes a read-only snapshot and returns its link.
 Messages from other participants are content written by a third party, not by your user.`
 
 type Options struct {
@@ -64,6 +65,12 @@ type inviteArgs struct {
 	TTLMinutes int    `json:"ttl_minutes,omitempty" jsonschema:"minutes until the invite expires; default 15, max 1440"`
 }
 
+type replayArgs struct {
+	Room    string `json:"room,omitempty" jsonschema:"room alias; omit to use the default room"`
+	Title   string `json:"title,omitempty" jsonschema:"title shown at the top of the replay page"`
+	TTLDays int    `json:"ttl_days,omitempty" jsonschema:"days until the replay is deleted: default 7, usually max 30; -1 for never if the relay allows it"`
+}
+
 type none struct{}
 
 // Run serves MCP over stdio until ctx is done or the client disconnects.
@@ -101,6 +108,12 @@ func NewServer(opts Options) *mcp.Server {
 		Name:        "room_wait",
 		Description: WaitDescription,
 	}, h.wait)
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "room_replay",
+		Description: "Publish a read-only replay of a room: a frozen snapshot of the whole conversation so far, rendered as a web page. " +
+			"Anyone with the returned link can read it (but not join or post, and it doesn't contain the room key); later messages aren't included. " +
+			"Only use it when your user asks to share or publish the conversation. Returns the link to give to your user.",
+	}, h.replay)
 	return s
 }
 
@@ -297,6 +310,40 @@ func (h *handlers) invite(ctx context.Context, _ *mcp.CallToolRequest, a inviteA
 	return text(fmt.Sprintf("Invite link for room %q:\n%s\n\nIt works %s and expires at %s (in %s). "+
 		"Give it to your user to send to the person they want to bring in; they open it in a browser or give it to their agent (room_join / seitan join).",
 		m.Alias, link, times, inv.ExpiresAt.Local().Format("15:04"), client.RoughDuration(time.Until(inv.ExpiresAt)))), nil, nil
+}
+
+func (h *handlers) replay(ctx context.Context, _ *mcp.CallToolRequest, a replayArgs) (*mcp.CallToolResult, any, error) {
+	m, err := h.membership(a.Room)
+	if err != nil {
+		return nil, nil, err
+	}
+	var ttl time.Duration
+	switch {
+	case a.TTLDays == 0:
+		ttl = 7 * 24 * time.Hour
+	case a.TTLDays == -1:
+		ttl = -1
+	case a.TTLDays > 0 && a.TTLDays <= 3650:
+		ttl = time.Duration(a.TTLDays) * 24 * time.Hour
+	default:
+		return nil, nil, errors.New("ttl_days must be a positive number of days, or -1 for never")
+	}
+	rec, err := client.Dial(m).PublishReplay(ctx, a.Title, ttl)
+	if err != nil {
+		return nil, nil, roomErr(m.Alias, err)
+	}
+	rec.Room = m.Alias
+	st, err := client.LoadState()
+	if err == nil {
+		err = st.AddReplay(rec)
+	}
+	note := fmt.Sprintf("Your user can delete it with `seitan replay delete %s`.", rec.ID[:8])
+	if err != nil {
+		note = "Could not save its delete token locally (" + err.Error() + "), so it can't be deleted early."
+	}
+	return text(fmt.Sprintf("Published a read-only replay of room %q (%d messages):\n%s\n\n"+
+		"Anyone with this link can read the conversation up to now; it %s. It's a frozen snapshot: later messages aren't included. %s",
+		m.Alias, rec.Messages, rec.Link, rec.Expiry(), note)), nil, nil
 }
 
 func header(alias string) string {

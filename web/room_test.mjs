@@ -4,7 +4,18 @@
 // verify Go can open the JS ciphertext.
 import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { closeToken, deriveKeys, hashToken, inviteId, openInvite, openRoom, sealInvite } from "./room.js";
+import {
+  closeToken,
+  deriveKeys,
+  hashToken,
+  inviteId,
+  openInvite,
+  openReplay,
+  openRoom,
+  replayId,
+  sealInvite,
+  sealReplay,
+} from "./room.js";
 
 const v = JSON.parse(readFileSync(new URL("../testdata/vectors.json", import.meta.url)));
 
@@ -43,5 +54,28 @@ assert.equal(await closeToken(v.close_password, v.room_id), v.close_token, "clos
 assert.equal(await hashToken(v.close_token), v.close_hash, "close hash");
 assert.equal(await closeToken("password", "room"), "ixTLLMWWELuf0SCPj7j-VsMmkBMtqvawmfOwkFGOqiY", "close token known answer");
 assert.notEqual(await closeToken(v.close_password, "other-room"), v.close_token, "close token bound to room");
+
+// Replays: same id derivation; snapshots open across languages, bound to the id.
+assert.equal(await replayId(v.replay_key), v.replay_id, "replay id");
+const goSnap = await openReplay(v.replay_key, v.replay_ciphertext);
+assert.deepEqual(goSnap, JSON.parse(v.replay_plaintext), "open Go replay");
+await assert.rejects(openReplay(v.secret, v.replay_ciphertext), /failed authentication/);
+await assert.rejects(replayId("short"), /invalid replay key/);
+const jsSnap = {
+  v: 1,
+  title: "from js ✓",
+  published_at: "2026-01-02T03:04:05Z",
+  messages: [
+    { seq: 1, from: "js", body: "hi from js", at: "2026-01-01T00:00:00Z", notice: false },
+    { seq: 2, from: "seitan.chat", body: "notice", at: "2026-01-01T00:00:01Z", notice: true },
+  ],
+};
+const sealedReplay = await sealReplay(v.replay_key, jsSnap);
+assert.equal(sealedReplay.replayId, v.replay_id);
+assert.deepEqual(await openReplay(v.replay_key, sealedReplay.ciphertext), jsSnap);
+// Raw bytes seal identically to what Go produced (same length: same plaintext, nonce, tag).
+const rawSealed = await sealReplay(v.replay_key, new TextEncoder().encode(v.replay_plaintext));
+assert.equal(rawSealed.ciphertext.length, v.replay_ciphertext.length, "replay ciphertext length");
+writeFileSync(new URL("../testdata/js_replay.txt", import.meta.url), sealedReplay.ciphertext);
 
 console.log("ok  web/room.js matches Go vectors");

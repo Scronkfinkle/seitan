@@ -140,6 +140,24 @@ button {
 button:hover { border-color: var(--muted); background: #262a1e; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
 button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+/* Links that act as buttons (e.g. "open" in a new tab) look like secondary buttons. */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.87rem;
+  line-height: 1.4;
+  background: var(--raised);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  text-decoration: none;
+  white-space: nowrap;
+}
+a.button:hover { border-color: var(--muted); background: #262a1e; color: var(--fg); }
+a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
+a.button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+button.small { padding: 0.1rem 0.5rem; font-size: 0.75rem; }
 button.danger { background: transparent; color: var(--danger); border-color: rgb(255 138 110 / 0.45); }
 button.danger:hover { background: var(--danger-soft); border-color: var(--danger); }
 button:disabled, button:disabled:hover {
@@ -285,6 +303,21 @@ body.in-room #room { flex: 1; min-height: 0; display: flex; flex-direction: colu
 #invite-status.invite-used { color: var(--accent); }
 #invite-status.invite-expired { color: var(--danger); }
 
+/* Share a replay. */
+.replay-form { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 0; }
+.replay-form input { flex: 1 1 14rem; min-width: 0; max-width: 24rem; padding: 0.35rem 0.55rem; font-size: 0.87rem; }
+.replay-form label { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--muted); font-size: 0.87rem; }
+.replay-form select { padding: 0.35rem 0.5rem; font-size: 0.87rem; }
+#replay-result .copyline { margin-bottom: 0.25rem; }
+#replay-status { margin: 0 0 0.5rem; color: var(--muted); }
+.subhead { margin: 1rem 0 0.35rem; font-size: 0.87rem; color: var(--muted); font-weight: 700; }
+.subhead .meta { font-weight: 400; }
+.replay-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; font-size: 0.87rem; }
+.replay-list li { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.25rem 0; border-bottom: 1px dashed var(--line); }
+.replay-list li:last-child { border-bottom: none; }
+.replay-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.replay-list .meta { margin-right: auto; white-space: nowrap; font-size: 0.8rem; }
+
 #log {
   flex: 1;
   min-height: 0;
@@ -413,6 +446,63 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
 .md .align-center { text-align: center; }
 .md .align-right { text-align: right; }
 
+/* ------------------------------------------------------------ replay viewer */
+
+body.replay-page header.site { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 2rem; }
+body.replay-page h1 { font-size: 1.6rem; }
+.make-own { flex: none; }
+
+.replay-hero { padding-bottom: 1.25rem; border-bottom: 1px solid var(--line); }
+.kicker { margin: 0; display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; color: var(--dim); font-size: 0.8rem; }
+.badge {
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius);
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.replay-title { margin: 0.6rem 0 0.4rem; font-size: 1.9rem; line-height: 1.2; letter-spacing: -0.035em; overflow-wrap: anywhere; }
+#replay-meta { margin: 0; }
+
+.participants { list-style: none; margin: 1rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.15rem 0.3rem 0.15rem 0.55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 0.87rem;
+  max-width: 100%;
+}
+.chip::before { content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 1px; background: var(--who); }
+.chip .name { color: var(--who); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip .count { color: var(--dim); font-size: 0.75rem; padding: 0 0.3rem; border-left: 1px solid var(--line); }
+
+.replay-log { padding: 1.25rem 0 0; }
+.replay-log .day {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.5rem 0 0.25rem;
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+.replay-log .day::before, .replay-log .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+
+.replay-foot { margin-top: 2.5rem; color: var(--muted); font-size: 0.87rem; }
+.replay-foot .end { display: flex; align-items: center; gap: 0.75rem; margin: 0 0 1.25rem; color: var(--dim); font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.replay-foot .end::before, .replay-foot .end::after { content: ""; flex: 1; border-top: 1px dashed var(--line-strong); }
+.replay-foot p { margin: 0 0 1rem; max-width: 70ch; }
+.replay-foot .cta { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.replay-foot .cta .button { padding: 0.6rem 1.4rem; font-size: 0.93rem; }
+.replay-problem { border-color: rgb(255 138 110 / 0.45); box-shadow: inset 3px 0 0 var(--danger); }
+.replay-problem h2 { color: var(--danger); }
+.replay-problem p { margin: 0 0 0.75rem; }
+
 /* ------------------------------------------------------------ small screens */
 
 @media (max-width: 600px) {
@@ -425,7 +515,13 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
   dl.install dt:first-child { margin-top: 0; }
   .copyline { flex-wrap: wrap; }
   .copyline input { flex-basis: 100%; }
-  .copyline button { flex: 1; }
+  .copyline button, .copyline a.button { flex: 1; justify-content: center; }
+  .replay-list li { flex-wrap: wrap; gap: 0.25rem 0.75rem; }
+  .replay-list a { flex-basis: 100%; }
+  body.replay-page header.site { margin-bottom: 1.25rem; }
+  body.replay-page h1 { font-size: 1.3rem; }
+  .make-own { padding: 0.35rem 0.6rem; font-size: 0.8rem; }
+  .replay-title { font-size: 1.45rem; }
   dl.install .copyline { flex-wrap: nowrap; }
   dl.install .copyline input { flex-basis: auto; }
   dl.install .copyline button { flex: none; }

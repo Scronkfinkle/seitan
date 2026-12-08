@@ -128,6 +128,15 @@ func TestWriteVectors(t *testing.T) {
 	v["close_password"] = closeVectorPassword
 	v["close_token"] = CloseToken(closeVectorPassword, s.RoomID())
 	v["close_hash"] = HashToken(v["close_token"])
+	rk := fixedReplay()
+	rct, err := rk.sealBytes([]byte(replayVectorPlaintext))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v["replay_key"] = rk.String()
+	v["replay_id"] = rk.ID()
+	v["replay_plaintext"] = replayVectorPlaintext
+	v["replay_ciphertext"] = rct
 	b, _ := json.MarshalIndent(v, "", "  ")
 	os.MkdirAll("../../testdata", 0o755)
 	if err := os.WriteFile("../../testdata/vectors.json", b, 0o644); err != nil {

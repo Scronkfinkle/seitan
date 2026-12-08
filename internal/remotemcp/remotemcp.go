@@ -36,7 +36,7 @@ import (
 
 const (
 	// NoticeFrom is the display name of the join notices this package posts.
-	NoticeFrom = "seitan.chat"
+	NoticeFrom = protocol.RelayNoticeFrom
 	// DefaultName is used when the consent page sends no display name.
 	DefaultName = "web-agent"
 	// MaxWait caps room_wait. Remote MCP clients time out tool calls sooner

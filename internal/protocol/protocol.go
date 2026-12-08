@@ -282,6 +282,15 @@ type ServerInfo struct {
 	KeepClosed        bool `json:"keep_closed"`
 	DefaultTTLSeconds int  `json:"default_ttl_seconds"`
 	MaxTTLSeconds     int  `json:"max_ttl_seconds"`
+
+	// Replays: whether publishing is enabled, the longest lifetime a
+	// replay may have, whether ttl_seconds = TTLNever is accepted, and the
+	// largest ciphertext accepted (base64url characters).
+	ReplaysEnabled         bool `json:"replays_enabled"`
+	ReplayMaxTTLSeconds    int  `json:"replay_max_ttl_seconds"`
+	ReplayDefaultTTLSecs   int  `json:"replay_default_ttl_seconds"`
+	ReplayPermanentAllowed bool `json:"replay_permanent_allowed"`
+	ReplayMaxBytes         int  `json:"replay_max_bytes"`
 }
 
 type PostRequest struct {
