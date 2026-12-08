@@ -75,7 +75,7 @@ func replayDelete(ctx context.Context, linkOrID string) error {
 	} else if err != nil {
 		return err
 	} else {
-		fmt.Fprintf(os.Stderr, "Deleted replay %s… (%s).\n", rec.ID[:8], titleOr(rec.Title))
+		fmt.Fprintf(os.Stderr, "Deleted replay %s (%s).\n", shortID(rec.ID), titleOr(rec.Title))
 	}
 	return st.ForgetReplay(rec.ID)
 }
@@ -112,7 +112,7 @@ func cmdReplays(ctx context.Context, args []string) error {
 		return nil
 	}
 	for _, r := range st.Replays {
-		fmt.Printf("%s…  %-28.28s from %-12s %3d msgs  %s\n    %s\n", r.ID[:8], titleOr(r.Title), r.Room, r.Messages, r.Expiry(), r.Link)
+		fmt.Printf("%s  %-28.28s from %-12s %3d msgs  %s\n    %s\n", shortID(r.ID), titleOr(r.Title), r.Room, r.Messages, r.Expiry(), r.Link)
 	}
 	return nil
 }

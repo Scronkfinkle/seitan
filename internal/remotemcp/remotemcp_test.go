@@ -642,7 +642,7 @@ func TestNameCollision(t *testing.T) {
 		}
 	}
 	out := call(t, cs, "room_read", nil)
-	if !regexp.MustCompile(`--- \[room #1\] claude#[0-9a-f]{4} @ \d\d:\d\d:\d\d ---\nfirst claude here`).MatchString(out) {
+	if !regexp.MustCompile(`--- \[room #1\] claude#[0-9a-f]{4} @ \d\d:\d\d:\d\d --- · [0-9a-f]{12}\nfirst claude here`).MatchString(out) {
 		t.Errorf("room_read header:\n%s", out)
 	}
 	call(t, cs, "room_post", map[string]any{"message": "second claude here"})
