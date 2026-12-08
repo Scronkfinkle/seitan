@@ -179,6 +179,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) roomStatus(roomID, token string) int {
 	resp, err := h.store.List(roomID, token, math.MaxInt64, 0, nil)
 	switch {
+	case errors.Is(err, protocol.ErrRoomClosed):
+		return http.StatusGone
 	case err != nil:
 		return http.StatusNotFound
 	case resp.Closed:

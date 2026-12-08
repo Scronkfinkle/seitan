@@ -16,6 +16,17 @@ if (location.hash.length > 1) {
   enterRoom(location.hash.slice(1)).catch(fatal);
 } else {
   $("create").hidden = false;
+  // Offer "never" only if this relay was started with --allow-no-expiry.
+  fetch(`${origin}/api/info`)
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((info) => {
+      if (!info.allow_no_expiry) return;
+      const opt = document.createElement("option");
+      opt.value = "-1"; // protocol.TTLNever
+      opt.textContent = "never";
+      $("create-form").elements.ttl.append(opt);
+    })
+    .catch(() => {});
   $("create-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const ttl = Number(new FormData(e.target).get("ttl"));
@@ -89,7 +100,9 @@ async function enterRoom(secret) {
   while (alive) {
     try {
       const res = await client.list(after, 50);
-      $("expiry").textContent = `expires ${relTime(new Date(res.expires_at))}`;
+      $("expiry").textContent = res.never_expires
+        ? "never expires"
+        : `expires ${relTime(new Date(res.expires_at))}`;
       for (const m of res.messages) {
         after = m.seq;
         render(m, await decrypt(room, m), sid);

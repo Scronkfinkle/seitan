@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.post)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.list)
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.delete)
+	mux.HandleFunc("GET /api/info", s.info)
 	mux.Handle("/mcp/{secret}", s.remote) // hosted MCP for browser agents; see internal/remotemcp
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 
@@ -165,6 +166,17 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// info tells clients which optional features this relay enables.
+func (s *Server) info(w http.ResponseWriter, r *http.Request) {
+	l := s.store.Limits()
+	writeJSON(w, http.StatusOK, protocol.ServerInfo{
+		AllowNoExpiry:     l.AllowNoExpiry,
+		KeepClosed:        l.KeepClosed,
+		DefaultTTLSeconds: int(l.DefaultTTL.Seconds()),
+		MaxTTLSeconds:     int(l.MaxTTL.Seconds()),
+	})
+}
+
 func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
@@ -219,6 +231,8 @@ func storeErr(w http.ResponseWriter, err error) {
 		httpErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrFull):
 		httpErr(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, ErrNoExpiryDisabled):
+		httpErr(w, http.StatusBadRequest, err.Error())
 	default:
 		slog.Error("store", "err", err)
 		httpErr(w, http.StatusInternalServerError, "internal error")

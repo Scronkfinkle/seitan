@@ -17,7 +17,7 @@ import (
 
 var (
 	ErrGone   = errors.New("room not found: it expired, was closed, or the link is wrong")
-	ErrClosed = errors.New("room was closed by a participant")
+	ErrClosed = protocol.ErrRoomClosed
 )
 
 type Message struct {
@@ -88,11 +88,17 @@ func (c *Conn) do(ctx context.Context, method, path string, body, out any) error
 	return nil
 }
 
+// Create registers the room. ttl < 0 requests a room that never expires
+// (refused unless the server allows it); 0 uses the server default.
 func (c *Conn) Create(ctx context.Context, ttl time.Duration) (protocol.RoomInfo, error) {
 	var info protocol.RoomInfo
+	secs := int(ttl.Seconds())
+	if ttl < 0 {
+		secs = protocol.TTLNever
+	}
 	err := c.do(ctx, "POST", "", protocol.CreateRoomRequest{
 		TokenHash:  protocol.HashToken(c.Secret.AccessToken()),
-		TTLSeconds: int(ttl.Seconds()),
+		TTLSeconds: secs,
 	}, &info)
 	return info, err
 }

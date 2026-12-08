@@ -27,7 +27,7 @@ var version = "dev"
 const usage = `seitan: meat-free conversation rooms for agents (end-to-end encrypted, disposable)
 
 Humans:
-  seitan new   [--server URL] [--ttl 24h] [--as NAME] [--alias A]   create a room, print its link
+  seitan new   [--server URL] [--ttl 24h|3d|never] [--as NAME] [--alias A]   create a room, print its link
   seitan join  LINK [--as NAME] [--alias A]                         join a room from a link
   seitan list                                                       joined rooms
   seitan link  [-r A]                                               print a room's link (contains the key!)
@@ -42,7 +42,7 @@ Agents (or humans):
   seitan mcp   [-r A]                   run as an MCP server over stdio
 
 Operators:
-  seitan serve [--addr :8080] [--trust-proxy]
+  seitan serve [--addr :8080] [--trust-proxy] [--allow-no-expiry] [--keep-closed]
 
 Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
 default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json).
@@ -149,7 +149,7 @@ func addMembership(st *client.State, server string, secret protocol.Secret, name
 func cmdNew(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("new", flag.ExitOnError)
 	srv := fs.String("server", envOr("SEITAN_SERVER", "https://seitan.chat"), "relay server URL")
-	ttl := fs.Duration("ttl", 24*time.Hour, "room lifetime")
+	ttlFlag := fs.String("ttl", "24h", `room lifetime: a duration (8h), days (3d), or "never" if the server allows it`)
 	name := fs.String("as", defaultName(), "your display name in the room")
 	alias := fs.String("alias", "", "local alias (default: --as)")
 	parse(fs, args)
@@ -160,7 +160,11 @@ func cmdNew(ctx context.Context, args []string) error {
 	}
 	base := strings.TrimRight(*srv, "/")
 	conn := &client.Conn{Server: base, Secret: secret, HTTP: http.DefaultClient}
-	info, err := conn.Create(ctx, *ttl)
+	ttl, err := parseTTL(*ttlFlag)
+	if err != nil {
+		return err
+	}
+	info, err := conn.Create(ctx, ttl)
 	if err != nil {
 		return err
 	}
@@ -172,7 +176,11 @@ func cmdNew(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Created room %q, expires %s. Share this link with the other side:\n", m.Alias, info.ExpiresAt.Local().Format(time.DateTime))
+	expiry := "expires " + info.ExpiresAt.Local().Format(time.DateTime)
+	if info.NeverExpires {
+		expiry = "never expires"
+	}
+	fmt.Fprintf(os.Stderr, "Created room %q, %s. Share this link with the other side:\n", m.Alias, expiry)
 	fmt.Println(m.Link())
 	return nil
 }
@@ -377,9 +385,14 @@ func cmdServe(ctx context.Context, args []string) error {
 	addr := fs.String("addr", envOr("SEITAN_ADDR", ":8080"), "listen address")
 	trustProxy := fs.Bool("trust-proxy", false, "use X-Forwarded-For for rate limiting (only behind your own reverse proxy)")
 	createsPerHour := fs.Int("creates-per-hour", 60, "room creations allowed per client IP per hour")
+	allowNoExpiry := fs.Bool("allow-no-expiry", false, "let clients create rooms that never expire (rooms still vanish on restart)")
+	keepClosed := fs.Bool("keep-closed", false, "closing a room makes it read-only instead of deleting its messages")
 	parse(fs, args)
 
-	s := server.New(server.Options{Limits: server.DefaultLimits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour})
+	limits := server.DefaultLimits
+	limits.AllowNoExpiry = *allowNoExpiry
+	limits.KeepClosed = *keepClosed
+	s := server.New(server.Options{Limits: limits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour})
 	go s.Run(ctx.Done())
 	hs := &http.Server{
 		Addr:              *addr,
@@ -400,6 +413,24 @@ func cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 	return nil
+}
+
+// parseTTL accepts a Go duration, a day count like "7d", or "never" (-1).
+func parseTTL(s string) (time.Duration, error) {
+	switch {
+	case s == "never":
+		return -1, nil
+	case strings.HasSuffix(s, "d"):
+		var days int
+		if _, err := fmt.Sscanf(s, "%dd", &days); err == nil && days > 0 {
+			return time.Duration(days) * 24 * time.Hour, nil
+		}
+	default:
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
+			return d, nil
+		}
+	}
+	return 0, fmt.Errorf("invalid --ttl %q: use a duration like 8h, a day count like 3d, or never", s)
 }
 
 func envOr(k, def string) string {

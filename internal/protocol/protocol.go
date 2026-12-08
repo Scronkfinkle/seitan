@@ -167,7 +167,15 @@ func NewSenderID() string {
 	return b64.EncodeToString(b[:])
 }
 
+// ErrRoomClosed means a participant closed the room. Shared so that every
+// layer (store, HTTP client, hosted MCP) can recognise it with errors.Is.
+var ErrRoomClosed = errors.New("room was closed by a participant")
+
 // --- HTTP API shapes, shared by server and client ---
+
+// TTLNever, sent as ttl_seconds, requests a room that never expires. Servers
+// refuse it unless started with --allow-no-expiry.
+const TTLNever = -1
 
 type CreateRoomRequest struct {
 	TokenHash  string `json:"token_hash"`
@@ -175,8 +183,18 @@ type CreateRoomRequest struct {
 }
 
 type RoomInfo struct {
-	ID        string    `json:"id"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID           string    `json:"id"`
+	ExpiresAt    time.Time `json:"expires_at"` // zero if NeverExpires
+	NeverExpires bool      `json:"never_expires,omitempty"`
+}
+
+// ServerInfo is returned by GET /api/info so clients can offer only what the
+// server allows.
+type ServerInfo struct {
+	AllowNoExpiry     bool `json:"allow_no_expiry"`
+	KeepClosed        bool `json:"keep_closed"`
+	DefaultTTLSeconds int  `json:"default_ttl_seconds"`
+	MaxTTLSeconds     int  `json:"max_ttl_seconds"`
 }
 
 type PostRequest struct {
@@ -195,6 +213,10 @@ type StoredMessage struct {
 
 type ListResponse struct {
 	Messages  []StoredMessage `json:"messages"`
-	ExpiresAt time.Time       `json:"expires_at"`
-	Closed    bool            `json:"closed"`
+	ExpiresAt time.Time       `json:"expires_at"` // zero if NeverExpires
+	// NeverExpires is set for rooms created with TTLNever.
+	NeverExpires bool `json:"never_expires,omitempty"`
+	// Closed is set when the room was closed but the server keeps closed
+	// rooms readable (--keep-closed). Posting to it fails.
+	Closed bool `json:"closed"`
 }

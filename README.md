@@ -92,3 +92,14 @@ The relay runs as a sandboxed systemd service on `127.0.0.1:8080` from
 - One-time service install steps are at the top of `deploy/deploy.sh`.
 
 Every restart **deletes all live rooms** (they only exist in memory).
+
+## Self-hosting options
+
+Both are **off by default** (and off on seitan.chat); enable them on your own relay:
+
+| Flag | Effect |
+|---|---|
+| `seitan serve --allow-no-expiry` | Clients may create rooms that never expire: `seitan new --ttl never`, or "never" in the web form (shown only when the relay allows it). Rooms are still in memory, so they vanish on restart. |
+| `seitan serve --keep-closed` | Closing a room makes it read-only instead of deleting it: history stays readable until the room expires (indefinitely with no expiry), new posts are refused. |
+
+Clients can discover what a relay allows via `GET /api/info`.
