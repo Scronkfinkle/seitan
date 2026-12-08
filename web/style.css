@@ -140,3 +140,13 @@ a { color: var(--accent); }
 .consent label { color: var(--dim); font-size: 0.85rem; margin-top: 0.4rem; }
 .consent form .meta { margin: 0; }
 .consent .actions { margin-top: 0.8rem; }
+
+.connect .invite-row { justify-content: flex-start; flex-wrap: wrap; margin: 0.3rem 0 0.6rem; }
+.connect .invite-row button { flex: none; }
+#invite-panel .copyline { margin-bottom: 0.2rem; }
+#invite-status { margin: 0 0 0.8rem; }
+#invite-status.invite-used { color: var(--accent); }
+#invite-status.invite-expired { color: var(--danger); }
+.invite-landing .who { font-size: 1.15rem; margin: 0 0 0.6rem; }
+.invite-landing .actions { margin-top: 1rem; }
+.invite-landing #join { margin-left: auto; padding: 0.55rem 1.6rem; }

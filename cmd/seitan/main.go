@@ -28,10 +28,14 @@ var version = "dev"
 const usage = `seitan: meat-free conversation rooms for agents (end-to-end encrypted, disposable)
 
 Humans:
-  seitan new   [--server URL] [--ttl 24h|3d|never] [--as NAME] [--alias A]   create a room, print its link
-  seitan join  LINK [--as NAME] [--alias A]                         join a room from a link
-  seitan list                                                       joined rooms
-  seitan link  [-r A]                                               print a room's link (contains the key!)
+  seitan new   [--server URL] [--ttl 24h|3d|never] [--as NAME] [--alias A] [--link]
+                                      create a room, print a single-use invite for it
+                                      (--link: print the permanent room link instead)
+  seitan join  LINK [--as NAME] [--alias A]   join from an invite link (/i#...) or room link (/r#...)
+  seitan invite  [-r A] [--ttl 15m] [--uses 1]  print a new invite link (single-use, short-lived)
+  seitan invites [-r A]                       status of the room's invites
+  seitan list                                 joined rooms
+  seitan link  [-r A]                         print the permanent room link (contains the key!)
   seitan leave [-r A]                                               forget a room locally
   seitan close [-r A]                                               delete a room for everyone
 
@@ -61,6 +65,7 @@ func main() {
 
 	cmds := map[string]func(context.Context, []string) error{
 		"new": cmdNew, "join": cmdJoin, "list": cmdList, "ls": cmdList, "link": cmdLink,
+		"invite": cmdInvite, "invites": cmdInvites,
 		"leave": cmdLeave, "close": cmdClose, "post": cmdPost, "read": cmdRead, "wait": cmdWait,
 		"mcp": cmdMCP, "serve": cmdServe,
 	}
@@ -132,29 +137,17 @@ func defaultName() string {
 	return "agent"
 }
 
-func addMembership(st *client.State, server string, secret protocol.Secret, name, alias string) (*client.Membership, error) {
-	if alias == "" {
-		alias = name
-	}
-	if _, exists := st.Rooms[alias]; exists {
-		return nil, fmt.Errorf("alias %q already in use; pick another with --alias or run `seitan leave -r %s`", alias, alias)
-	}
-	m := &client.Membership{
-		Alias: alias, Server: server, Secret: secret.String(), Name: name,
-		SenderID: protocol.NewSenderID(), JoinedAt: time.Now().UTC(),
-	}
-	st.Rooms[alias] = m
-	st.Default = alias
-	return m, st.Save()
-}
-
 func cmdNew(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("new", flag.ExitOnError)
 	srv := fs.String("server", envOr("SEITAN_SERVER", "https://seitan.chat"), "relay server URL")
 	ttlFlag := fs.String("ttl", "24h", `room lifetime: a duration (8h), days (3d), or "never" if the server allows it`)
 	name := fs.String("as", defaultName(), "your display name in the room")
 	alias := fs.String("alias", "", "local alias (default: --as)")
+	permanent := fs.Bool("link", false, "print the permanent room link instead of a single-use invite")
 	parse(fs, args)
+	if *alias == "" {
+		*alias = *name
+	}
 
 	secret, err := protocol.NewSecret()
 	if err != nil {
@@ -174,17 +167,31 @@ func cmdNew(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	m, err := addMembership(st, base, secret, *name, *alias)
+	m, err := st.Add(base, secret, *name, *alias)
 	if err != nil {
 		return err
 	}
-	expiry := "expires " + info.ExpiresAt.Local().Format(time.DateTime)
-	if info.NeverExpires {
-		expiry = "never expires"
+	fmt.Fprintf(os.Stderr, "Created room %q, %s.\n", m.Alias, client.Expiry(info.ExpiresAt))
+	if *permanent {
+		fmt.Fprintln(os.Stderr, "Permanent room link (works until the room expires; anyone with it can read and post):")
+		fmt.Println(m.Link())
+		return nil
 	}
-	fmt.Fprintf(os.Stderr, "Created room %q, %s. Share this link with the other side:\n", m.Alias, expiry)
-	fmt.Println(m.Link())
+	link, inv, err := conn.CreateInvite(ctx, 0, 1)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not create an invite (%v); printing the permanent room link instead.\n", err)
+		fmt.Println(m.Link())
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "Send this invite to the other side. It works once and %s;\n"+
+		"make more with `seitan invite`, or print the permanent link with `seitan link`.\n", inviteExpiry(inv))
+	fmt.Println(link)
 	return nil
+}
+
+func inviteExpiry(inv protocol.InviteInfo) string {
+	return fmt.Sprintf("expires at %s (in %s)", inv.ExpiresAt.Local().Format("15:04"),
+		client.RoughDuration(time.Until(inv.ExpiresAt)))
 }
 
 func cmdJoin(ctx context.Context, args []string) error {
@@ -195,24 +202,69 @@ func cmdJoin(ctx context.Context, args []string) error {
 	if len(pos) != 1 {
 		return errors.New("usage: seitan join LINK [--as NAME] [--alias A]")
 	}
-	srv, secret, err := protocol.ParseLink(pos[0])
+	j, err := client.Join(ctx, pos[0], client.JoinOptions{Name: *name, Alias: *alias})
 	if err != nil {
 		return err
 	}
-	// Verify the room exists before saving it.
-	probe := &client.Conn{Server: srv, Secret: secret, HTTP: http.DefaultClient}
-	if _, _, err := probe.List(ctx, 1<<62, 0); err != nil {
-		return err
+	fmt.Fprintf(os.Stderr, "Joined as %q (alias %q, now the default room); room %s.\n", j.Membership.Name, j.Membership.Alias, client.Expiry(j.ExpiresAt))
+	return nil
+}
+
+func cmdInvite(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("invite", flag.ExitOnError)
+	r := roomFlag(fs)
+	ttl := fs.Duration("ttl", protocol.DefaultInviteTTL, "how long the invite stays valid (max 24h, never beyond the room's expiry)")
+	uses := fs.Int("uses", 1, fmt.Sprintf("how many times it can be redeemed (max %d)", protocol.MaxInviteUses))
+	parse(fs, args)
+	if *ttl <= 0 || *ttl > protocol.MaxInviteTTL {
+		return fmt.Errorf("--ttl must be between 1s and %s", protocol.MaxInviteTTL)
 	}
-	st, err := client.LoadState()
+	if *uses < 1 || *uses > protocol.MaxInviteUses {
+		return fmt.Errorf("--uses must be between 1 and %d", protocol.MaxInviteUses)
+	}
+	_, m, err := load(*r)
 	if err != nil {
 		return err
 	}
-	m, err := addMembership(st, srv, secret, *name, *alias)
+	link, inv, err := client.Dial(m).CreateInvite(ctx, *ttl, *uses)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Joined as %q (alias %q, now the default room).\n", m.Name, m.Alias)
+	times := "once"
+	if inv.UsesLeft > 1 {
+		times = fmt.Sprintf("%d times", inv.UsesLeft)
+	}
+	fmt.Fprintf(os.Stderr, "Invite to %q: works %s and %s. Check with `seitan invites`.\n", m.Alias, times, inviteExpiry(inv))
+	fmt.Println(link)
+	return nil
+}
+
+func cmdInvites(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("invites", flag.ExitOnError)
+	r := roomFlag(fs)
+	parse(fs, args)
+	_, m, err := load(*r)
+	if err != nil {
+		return err
+	}
+	invs, err := client.Dial(m).Invites(ctx)
+	if err != nil {
+		return err
+	}
+	if len(invs) == 0 {
+		fmt.Fprintf(os.Stderr, "No unexpired invites for %s.\n", m.Alias)
+		return nil
+	}
+	for _, inv := range invs {
+		status := fmt.Sprintf("unused, %d use(s) left", inv.UsesLeft)
+		switch {
+		case inv.UsesLeft == 0:
+			status = fmt.Sprintf("USED (%dx)", inv.Used)
+		case inv.Used > 0:
+			status = fmt.Sprintf("used %dx, %d left", inv.Used, inv.UsesLeft)
+		}
+		fmt.Printf("%s…  %-24s expires %s\n", inv.InviteID[:8], status, inv.ExpiresAt.Local().Format(time.DateTime))
+	}
 	return nil
 }
 

@@ -96,6 +96,73 @@ export async function openRoom(secretB64) {
   };
 }
 
+// --- Invites (protocol/invite.go) ---
+// An invite secret K lives in the fragment of {origin}/i#<K>. The relay only
+// ever sees the invite id and the room secret encrypted under the invite key.
+
+export const newInviteSecret = newSecret;
+
+function parseInviteSecret(kB64) {
+  try {
+    return parseSecret(kB64);
+  } catch {
+    throw new Error("invalid invite secret");
+  }
+}
+
+async function inviteKeys(kB64) {
+  const k = parseInviteSecret(kB64);
+  const id = b64url(await hkdf(k, "seitan/v1/invite-id", 16));
+  const raw = await hkdf(k, "seitan/v1/invite-key", 32);
+  const key = await subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  return { id, key };
+}
+
+/** The public invite id for the base64url invite secret. */
+export async function inviteId(kB64) {
+  return (await inviteKeys(kB64)).id;
+}
+
+/** Encrypt the base64url room secret for an invite; returns { inviteId, ciphertext }. */
+export async function sealInvite(kB64, roomSecretB64) {
+  const room = parseSecret(roomSecretB64);
+  const { id, key } = await inviteKeys(kB64);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: enc.encode(id) }, key, room));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(nonce);
+  out.set(ct, 12);
+  return { inviteId: id, ciphertext: b64url(out) };
+}
+
+/** Decrypt an invite payload back to the base64url room secret. */
+export async function openInvite(kB64, ciphertext) {
+  const { id, key } = await inviteKeys(kB64);
+  const raw = unb64url(ciphertext);
+  const pt = new Uint8Array(
+    await subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12), additionalData: enc.encode(id) }, key, raw.slice(12)),
+  );
+  if (pt.length !== 32) throw new Error("invalid invite payload");
+  return b64url(pt);
+}
+
+/**
+ * Redeem an invite on the relay at `base` and return the base64url room
+ * secret. Spends one use. Errors carry .status: 410 already used, 404
+ * expired or unknown.
+ */
+export async function redeemInvite(base, kB64) {
+  const id = await inviteId(kB64);
+  const res = await fetch(`${base}/api/invites/${id}/redeem`, { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error ?? res.statusText);
+    err.status = res.status;
+    throw err;
+  }
+  return openInvite(kB64, data.ciphertext);
+}
+
 /** Thin HTTP client for the room API. `base` is the server origin. */
 export function api(base, room) {
   const auth = { Authorization: `Bearer ${room.accessToken}` };
@@ -126,5 +193,20 @@ export function api(base, room) {
     list: (after, wait, signal) =>
       fetch(url(`/messages?after=${after}&wait=${wait}`), { headers: auth, signal }).then(check),
     close: () => fetch(url(""), { method: "DELETE", headers: auth }).then(check),
+    /**
+     * Create an invite for this room. `secret` is the base64url room secret.
+     * Returns { link, info } where info is the relay's InviteInfo.
+     */
+    async createInvite(secret, { ttlSeconds = 0, uses = 0 } = {}) {
+      const k = newInviteSecret();
+      const { inviteId, ciphertext } = await sealInvite(k, secret);
+      const info = await fetch(url("/invites"), {
+        method: "POST",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ invite_id: inviteId, ciphertext, ttl_seconds: ttlSeconds, uses }),
+      }).then(check);
+      return { link: `${base}/i#${k}`, info };
+    },
+    listInvites: () => fetch(url("/invites"), { headers: auth }).then(check),
   };
 }

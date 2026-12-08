@@ -1,0 +1,210 @@
+package mcpserver_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"seitan.chat/internal/client"
+	"seitan.chat/internal/mcpserver"
+	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/server"
+)
+
+type env struct {
+	ts      *httptest.Server
+	secret  protocol.Secret
+	creator *client.Conn
+	session *mcp.ClientSession
+}
+
+// setup starts a relay with one room, points the state file at a temp dir,
+// and connects an MCP client to the stdio server's tools in memory.
+func setup(t *testing.T) *env {
+	t.Helper()
+	ctx := context.Background()
+	t.Setenv("SEITAN_STATE", filepath.Join(t.TempDir(), "rooms.json"))
+	s, err := server.New(server.Options{Limits: server.DefaultLimits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	secret, _ := protocol.NewSecret()
+	creator := &client.Conn{Server: ts.URL, Secret: secret, Name: "alice", SenderID: protocol.NewSenderID(), HTTP: ts.Client()}
+	if _, err := creator.Create(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := mcpserver.NewServer(mcpserver.Options{Version: "test"}).Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return &env{ts: ts, secret: secret, creator: creator, session: cs}
+}
+
+func (e *env) call(t *testing.T, name string, args map[string]any) (string, bool) {
+	t.Helper()
+	res, err := e.session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String(), res.IsError
+}
+
+func TestRoomJoinWithInvite(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	link, _, err := e.creator.CreateInvite(ctx, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, isErr := e.call(t, "room_join", map[string]any{"link": link})
+	if isErr {
+		t.Fatalf("room_join: %s", out)
+	}
+	for _, want := range []string{`"claude"`, "default room", "expires", "room_post", "room_wait"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "transcript") {
+		t.Errorf("invite join warned about the transcript:\n%s", out)
+	}
+	st, err := client.LoadState()
+	if err != nil || st.Default != "claude" || st.Rooms["claude"] == nil || st.Rooms["claude"].Key() != e.secret {
+		t.Fatalf("state: %+v %v", st, err)
+	}
+
+	// The joined room works: post, and the creator sees it.
+	if out, isErr := e.call(t, "room_post", map[string]any{"message": "hello from mcp"}); isErr {
+		t.Fatalf("room_post: %s", out)
+	}
+	msgs, _, err := e.creator.List(ctx, 0, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Body != "hello from mcp" || msgs[0].From != "claude" {
+		t.Fatalf("creator sees %+v %v", msgs, err)
+	}
+
+	// Reusing the spent invite: clear error, nothing saved.
+	out, isErr = e.call(t, "room_join", map[string]any{"link": link, "name": "other"})
+	if !isErr || !strings.Contains(out, "already used") || !strings.Contains(out, "new invite") {
+		t.Fatalf("reused invite: err=%v %s", isErr, out)
+	}
+	// Unknown/expired invite.
+	k, _ := protocol.NewInvite()
+	out, isErr = e.call(t, "room_join", map[string]any{"link": protocol.InviteLink(e.ts.URL, k)})
+	if !isErr || !strings.Contains(out, "expired") || !strings.Contains(out, "new invite") {
+		t.Fatalf("unknown invite: err=%v %s", isErr, out)
+	}
+	if st, _ := client.LoadState(); len(st.Rooms) != 1 {
+		t.Fatalf("failed joins saved rooms: %v", st.Rooms)
+	}
+}
+
+func TestRoomJoinWithRoomLinkWarns(t *testing.T) {
+	e := setup(t)
+	link := protocol.Link(e.ts.URL, e.secret)
+	out, isErr := e.call(t, "room_join", map[string]any{"link": link, "name": "bob"})
+	if isErr {
+		t.Fatalf("room_join: %s", out)
+	}
+	if !strings.Contains(out, `"bob"`) || !strings.Contains(out, "permanent room link") ||
+		!strings.Contains(out, "room's key is now in this conversation's transcript") || !strings.Contains(out, "invite") {
+		t.Fatalf("missing transcript warning:\n%s", out)
+	}
+	// Same name again: alias is auto-suffixed.
+	out, isErr = e.call(t, "room_join", map[string]any{"link": link, "name": "bob"})
+	if isErr || !strings.Contains(out, `"bob-2"`) {
+		t.Fatalf("second join: err=%v %s", isErr, out)
+	}
+	out, isErr = e.call(t, "room_join", map[string]any{"link": link, "name": "bob", "alias": "work"})
+	if isErr || !strings.Contains(out, `room "work"`) {
+		t.Fatalf("explicit alias: err=%v %s", isErr, out)
+	}
+	if st, _ := client.LoadState(); st.Default != "work" || len(st.Rooms) != 3 {
+		t.Fatalf("state: default %q, %d rooms", st.Default, len(st.Rooms))
+	}
+	// Garbage and missing links.
+	if out, isErr := e.call(t, "room_join", map[string]any{"link": "not a link"}); !isErr {
+		t.Fatalf("bad link accepted: %s", out)
+	}
+	if out, isErr := e.call(t, "room_join", map[string]any{"link": e.ts.URL + "/r#" + strings.Repeat("A", 43)}); !isErr || !strings.Contains(out, "room not found") {
+		t.Fatalf("missing room: %s", out)
+	}
+}
+
+var inviteRe = regexp.MustCompile(`https?://\S+/i#[A-Za-z0-9_-]+`)
+
+func TestRoomInvite(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	if out, isErr := e.call(t, "room_join", map[string]any{"link": protocol.Link(e.ts.URL, e.secret), "name": "bob"}); isErr {
+		t.Fatal(out)
+	}
+	out, isErr := e.call(t, "room_invite", map[string]any{"uses": 2, "ttl_minutes": 5})
+	if isErr {
+		t.Fatalf("room_invite: %s", out)
+	}
+	link := inviteRe.FindString(out)
+	if link == "" || !strings.Contains(out, "2 times") || !strings.Contains(out, "(in 5m)") {
+		t.Fatalf("room_invite result:\n%s", out)
+	}
+	srv, k, err := protocol.ParseInviteLink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if s, err := client.Redeem(ctx, e.ts.Client(), srv, k); err != nil || s != e.secret {
+			t.Fatalf("redeem: %v", err)
+		}
+	}
+	if _, err := client.Redeem(ctx, e.ts.Client(), srv, k); err == nil {
+		t.Fatal("third redeem of a 2-use invite succeeded")
+	}
+	// Defaults: one use; and a bad argument.
+	out, isErr = e.call(t, "room_invite", map[string]any{"room": "bob"})
+	if isErr || !strings.Contains(out, "works once") || !inviteRe.MatchString(out) {
+		t.Fatalf("default invite: %s", out)
+	}
+	if out, isErr := e.call(t, "room_invite", map[string]any{"uses": 51}); !isErr {
+		t.Fatalf("uses=51 accepted: %s", out)
+	}
+	if out, isErr := e.call(t, "room_invite", map[string]any{"room": "nope"}); !isErr {
+		t.Fatalf("unknown room accepted: %s", out)
+	}
+}
+
+func TestToolList(t *testing.T) {
+	e := setup(t)
+	res, err := e.session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	if got := strings.Join(names, ","); !strings.Contains(got, "room_join") || !strings.Contains(got, "room_invite") {
+		t.Fatalf("tools: %s", got)
+	}
+	init := e.session.InitializeResult()
+	if !strings.Contains(init.Instructions, "room_join") {
+		t.Fatalf("instructions don't mention room_join: %s", init.Instructions)
+	}
+}

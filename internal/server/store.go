@@ -3,6 +3,8 @@ package server
 import (
 	"crypto/subtle"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,11 @@ var (
 	ErrClosed = protocol.ErrRoomClosed
 	// ErrNoExpiryDisabled rejects TTLNever on servers without AllowNoExpiry.
 	ErrNoExpiryDisabled = errors.New("this server does not allow rooms without expiry")
+
+	ErrInviteNotFound = protocol.ErrInviteNotFound
+	ErrInviteUsed     = protocol.ErrInviteUsed
+	ErrTooManyInvites = errors.New("too many open invites for this room; wait for some to expire")
+	ErrBadInvite      = errors.New("invalid invite")
 )
 
 type Limits struct {
@@ -39,6 +46,12 @@ type Limits struct {
 	// history stays readable until the room expires (forever with no expiry)
 	// and new posts are refused. Off on the public relay.
 	KeepClosed bool
+
+	// MaxInvitesPerRoom caps a room's unused, unexpired invites;
+	// MaxInvites caps all invite records (including used ones) on the relay.
+	// Zero means the default.
+	MaxInvitesPerRoom int
+	MaxInvites        int
 }
 
 var DefaultLimits = Limits{
@@ -48,6 +61,8 @@ var DefaultLimits = Limits{
 	MaxTotalBytes:      1 << 30,
 	DefaultTTL:         24 * time.Hour,
 	MaxTTL:             7 * 24 * time.Hour,
+	MaxInvitesPerRoom:  100,
+	MaxInvites:         100_000,
 }
 
 type room struct {
@@ -55,7 +70,8 @@ type room struct {
 	expiresAt time.Time // zero = never expires
 	messages  []protocol.StoredMessage
 	bytes     int
-	closed    bool // only with Limits.KeepClosed
+	closed    bool                // only with Limits.KeepClosed
+	invites   map[string]struct{} // ids of this room's invites (incl. used ones)
 	// notify is closed (and replaced) whenever a message arrives or the room
 	// is closed or goes away, waking every long-poller.
 	notify chan struct{}
@@ -70,17 +86,35 @@ type tombstone struct {
 	expiresAt time.Time // zero = never expires
 }
 
+// invite holds an encrypted room secret for redemption. Once its uses run
+// out the ciphertext is dropped but the record stays, as a tombstone, until
+// its original expiry so a late redeem learns it was already used.
+type invite struct {
+	roomID     string
+	ciphertext string // "" once used up
+	usesLeft   int
+	used       int
+	expiresAt  time.Time
+}
+
 type Store struct {
 	mu         sync.Mutex
 	rooms      map[string]*room
 	closed     map[string]tombstone
+	invites    map[string]*invite
 	totalBytes int
 	limits     Limits
 	now        func() time.Time
 }
 
 func NewStore(l Limits) *Store {
-	return &Store{rooms: map[string]*room{}, closed: map[string]tombstone{}, limits: l, now: time.Now}
+	if l.MaxInvitesPerRoom == 0 {
+		l.MaxInvitesPerRoom = DefaultLimits.MaxInvitesPerRoom
+	}
+	if l.MaxInvites == 0 {
+		l.MaxInvites = DefaultLimits.MaxInvites
+	}
+	return &Store{rooms: map[string]*room{}, closed: map[string]tombstone{}, invites: map[string]*invite{}, limits: l, now: time.Now}
 }
 
 func (s *Store) Limits() Limits { return s.limits }
@@ -116,7 +150,7 @@ func (s *Store) Create(id, tokenHash string, ttl time.Duration) (protocol.RoomIn
 	if len(s.rooms) >= s.limits.MaxRooms {
 		return protocol.RoomInfo{}, ErrFull
 	}
-	s.rooms[id] = &room{tokenHash: tokenHash, expiresAt: expiresAt, notify: make(chan struct{})}
+	s.rooms[id] = &room{tokenHash: tokenHash, expiresAt: expiresAt, invites: map[string]struct{}{}, notify: make(chan struct{})}
 	return protocol.RoomInfo{ID: id, ExpiresAt: expiresAt, NeverExpires: expiresAt.IsZero()}, nil
 }
 
@@ -169,7 +203,17 @@ func (s *Store) liveLocked(id string) (*room, bool) {
 func (s *Store) deleteLocked(id string, r *room) {
 	s.totalBytes -= r.bytes
 	delete(s.rooms, id)
+	s.dropInvitesLocked(r)
 	close(r.notify)
+}
+
+// dropInvitesLocked deletes all of a room's invites, tombstones included:
+// once the room is closed or gone, redeeming is just "not found".
+func (s *Store) dropInvitesLocked(r *room) {
+	for iid := range r.invites {
+		delete(s.invites, iid)
+	}
+	clear(r.invites)
 }
 
 func (s *Store) Post(id, token, ct string) (int64, error) {
@@ -260,6 +304,7 @@ func (s *Store) Delete(id, token string) error {
 	}
 	if s.limits.KeepClosed {
 		r.closed = true
+		s.dropInvitesLocked(r)
 		s.wakeLocked(r)
 		return nil
 	}
@@ -278,4 +323,122 @@ func (s *Store) Sweep() {
 	for id := range s.closed {
 		s.tombstoneLocked(id)
 	}
+	for iid := range s.invites {
+		s.inviteLocked(iid)
+	}
+}
+
+// inviteLocked returns an unexpired invite record (possibly used up) whose
+// room is still open, deleting it otherwise.
+func (s *Store) inviteLocked(iid string) (*invite, bool) {
+	inv, ok := s.invites[iid]
+	if !ok {
+		return nil, false
+	}
+	r, live := s.liveLocked(inv.roomID) // may delete the room, and with it the invite
+	if !live || r.closed || s.expired(inv.expiresAt) {
+		delete(s.invites, iid)
+		if live {
+			delete(r.invites, iid)
+		}
+		return nil, false
+	}
+	return inv, true
+}
+
+// CreateInvite stores an encrypted room secret under a fresh invite id.
+// ttl <= 0 uses protocol.DefaultInviteTTL; it is capped at MaxInviteTTL and
+// at the room's own expiry. uses == 0 means 1.
+func (s *Store) CreateInvite(roomID, token, inviteID, ciphertext string, ttl time.Duration, uses int) (protocol.InviteInfo, error) {
+	if uses == 0 {
+		uses = 1
+	}
+	if uses < 0 || uses > protocol.MaxInviteUses || ttl < 0 {
+		return protocol.InviteInfo{}, ErrBadInvite
+	}
+	if ttl == 0 {
+		ttl = protocol.DefaultInviteTTL
+	}
+	ttl = min(ttl, protocol.MaxInviteTTL)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.authLocked(roomID, token)
+	if err != nil {
+		return protocol.InviteInfo{}, err
+	}
+	if r.closed {
+		return protocol.InviteInfo{}, ErrClosed
+	}
+	if _, ok := s.invites[inviteID]; ok {
+		return protocol.InviteInfo{}, ErrExists
+	}
+	open := 0
+	for iid := range r.invites {
+		if inv, ok := s.inviteLocked(iid); ok && inv.usesLeft > 0 {
+			open++
+		}
+	}
+	if open >= s.limits.MaxInvitesPerRoom {
+		return protocol.InviteInfo{}, ErrTooManyInvites
+	}
+	if len(s.invites) >= s.limits.MaxInvites {
+		return protocol.InviteInfo{}, ErrFull
+	}
+	expiresAt := s.now().Add(ttl).UTC()
+	if !r.expiresAt.IsZero() && r.expiresAt.Before(expiresAt) {
+		expiresAt = r.expiresAt
+	}
+	inv := &invite{roomID: roomID, ciphertext: ciphertext, usesLeft: uses, expiresAt: expiresAt}
+	s.invites[inviteID] = inv
+	r.invites[inviteID] = struct{}{}
+	return inv.info(inviteID), nil
+}
+
+func (inv *invite) info(id string) protocol.InviteInfo {
+	return protocol.InviteInfo{InviteID: id, UsesLeft: inv.usesLeft, Used: inv.used, ExpiresAt: inv.expiresAt}
+}
+
+// RedeemInvite spends one use of an invite and returns its ciphertext.
+// Knowing the id implies knowing the invite secret, so no token is needed.
+func (s *Store) RedeemInvite(inviteID string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inv, ok := s.inviteLocked(inviteID)
+	if !ok {
+		return "", ErrInviteNotFound
+	}
+	if inv.usesLeft == 0 {
+		return "", ErrInviteUsed
+	}
+	ct := inv.ciphertext
+	inv.usesLeft--
+	inv.used++
+	if inv.usesLeft == 0 {
+		inv.ciphertext = "" // the invite itself is gone; only the tombstone remains
+	}
+	return ct, nil
+}
+
+// Invites lists a room's unexpired invites, used ones included, soonest
+// expiry first.
+func (s *Store) Invites(roomID, token string) ([]protocol.InviteInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.authLocked(roomID, token)
+	if err != nil {
+		return nil, err
+	}
+	out := []protocol.InviteInfo{}
+	for iid := range r.invites {
+		if inv, ok := s.inviteLocked(iid); ok {
+			out = append(out, inv.info(iid))
+		}
+	}
+	slices.SortFunc(out, func(a, b protocol.InviteInfo) int {
+		if c := a.ExpiresAt.Compare(b.ExpiresAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.InviteID, b.InviteID)
+	})
+	return out, nil
 }

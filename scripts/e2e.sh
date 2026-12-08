@@ -18,8 +18,12 @@ A() { SEITAN_STATE=$DIR/a.json "$ROOM" "$@"; }
 B() { SEITAN_STATE=$DIR/b.json "$ROOM" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+C() { SEITAN_STATE=$DIR/c.json "$ROOM" "$@"; }
+D() { SEITAN_STATE=$DIR/d.json "$ROOM" "$@"; }
+
+# `new` prints a single-use invite by default; bob joins with it.
 LINK=$(A new --as alice 2>/dev/null)
-[[ $LINK == "$SEITAN_SERVER/r#"* ]] || fail "bad link $LINK"
+[[ $LINK == "$SEITAN_SERVER/i#"* ]] || fail "bad invite $LINK"
 B join "$LINK" --as bob 2>/dev/null
 
 # 1. Bob blocks in wait; Alice posts; Bob wakes with her message.
@@ -40,7 +44,7 @@ MCP_OUT=$({
   sleep 1
 } | B mcp)
 TOOLS=$(jq -r 'select(.id==2) | [.result.tools[].name] | sort | join(",")' <<<"$MCP_OUT")
-[[ $TOOLS == "room_list,room_post,room_read,room_wait" ]] || fail "tools: $TOOLS"
+[[ $TOOLS == "room_invite,room_join,room_list,room_post,room_read,room_wait" ]] || fail "tools: $TOOLS"
 jq -e 'select(.id==3) | .result.content[0].text | startswith("Posted")' <<<"$MCP_OUT" >/dev/null || fail "mcp post: $MCP_OUT"
 echo "ok   MCP tools/list and room_post"
 
@@ -57,19 +61,36 @@ echo "ok   wait timeout exits 2"
 
 # 5. State file is private and the server never sees plaintext or the secret.
 [[ $(stat -c %a "$DIR/a.json") == 600 ]] || fail "state perms"
-SECRET=${LINK#*#}
-ID_AND_TOKEN=$(A link >/dev/null; jq -r '.rooms.alice.secret' "$DIR/a.json")
-[[ $ID_AND_TOKEN == "$SECRET" ]] || fail "state secret mismatch"
-! grep -q -e "$SECRET" -e "schema for users" "$DIR/server.log" || fail "server log leaked"
+ROOMLINK=$(A link)
+[[ $ROOMLINK == "$SEITAN_SERVER/r#"* ]] || fail "bad room link $ROOMLINK"
+SECRET=${ROOMLINK#*#}
+[[ $(jq -r '.rooms.alice.secret' "$DIR/a.json") == "$SECRET" ]] || fail "state secret mismatch"
+[[ $(jq -r '.rooms.bob.secret' "$DIR/b.json") == "$SECRET" ]] || fail "invite gave bob a different secret"
+! grep -q -e "$SECRET" -e "${LINK#*#}" -e "schema for users" "$DIR/server.log" || fail "server log leaked"
 echo "ok   state 0600, nothing sensitive in server log"
 
-# 6. Close deletes for everyone.
+# 6. Invites: alice makes one, carol joins with it, a second redeem fails.
+INV=$(A invite 2>/dev/null)
+[[ $INV == "$SEITAN_SERVER/i#"* ]] || fail "bad invite $INV"
+C join "$INV" --as carol 2>/dev/null || fail "carol could not join with an invite"
+[[ $(jq -r '.rooms.carol.secret' "$DIR/c.json") == "$SECRET" ]] || fail "carol got the wrong secret"
+set +e; D join "$INV" --as dave 2>"$DIR/err"; CODE=$?; set -e
+[[ $CODE == 1 ]] && grep -q "already used" "$DIR/err" || fail "reused invite: $CODE $(<"$DIR/err")"
+[[ ! -e $DIR/d.json ]] || [[ $(jq '.rooms | length' "$DIR/d.json") == 0 ]] || fail "failed join saved a room"
+set +e; D join "$LINK" --as dave 2>"$DIR/err"; CODE=$?; set -e
+[[ $CODE == 1 ]] && grep -q "already used" "$DIR/err" || fail "reused new-room invite: $CODE $(<"$DIR/err")"
+A invites | grep -q "USED" || fail "invites status: $(A invites 2>&1)"
+C post "carol here" 2>/dev/null
+A read | grep -q "carol here" || fail "carol's post not seen"
+echo "ok   single-use invites: join once, second redeem says already used"
+
+# 7. Close deletes for everyone.
 A close 2>/dev/null
 set +e; B read 2>"$DIR/err"; CODE=$?; set -e
 [[ $CODE == 1 ]] && grep -q "room was closed by a participant" "$DIR/err" || fail "after close: $CODE $(<"$DIR/err")"
 echo "ok   close removes room for all participants"
 
-# 7. The hosted MCP endpoint demands OAuth and advertises its metadata.
+# 8. The hosted MCP endpoint demands OAuth and advertises its metadata.
 HDR=$(curl -s -o /dev/null -D - -X POST "$SEITAN_SERVER/mcp")
 grep -qi "^www-authenticate: Bearer resource_metadata=\"http://localhost:$PORT/.well-known/oauth-protected-resource\"" <<<"$HDR" || fail "mcp 401: $HDR"
 [[ $(curl -sf "$SEITAN_SERVER/.well-known/oauth-protected-resource" | jq -r .resource) == "http://localhost:$PORT/mcp" ]] || fail "resource metadata"

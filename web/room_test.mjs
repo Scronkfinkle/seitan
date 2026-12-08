@@ -4,7 +4,7 @@
 // verify Go can open the JS ciphertext.
 import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { deriveKeys, openRoom } from "./room.js";
+import { deriveKeys, inviteId, openInvite, openRoom, sealInvite } from "./room.js";
 
 const v = JSON.parse(readFileSync(new URL("../testdata/vectors.json", import.meta.url)));
 
@@ -26,5 +26,16 @@ assert.equal(env.body, "hi from go");
 const ct = await room.seal({ sid: "s2", from: "js", body: "hi from js", at: "2026-01-01T00:00:00Z" });
 assert.deepEqual((await room.open(ct)).body, "hi from js");
 writeFileSync(new URL("../testdata/js_ciphertext.txt", import.meta.url), ct);
+
+// Invites: same id derivation, and payloads open across languages.
+assert.equal(await inviteId(v.invite_secret), v.invite_id, "invite id");
+assert.equal(await openInvite(v.invite_secret, v.invite_payload), v.secret, "open Go invite");
+await assert.rejects(openInvite(v.secret, v.invite_payload));
+await assert.rejects(inviteId("short"), /invalid invite secret/);
+const sealed = await sealInvite(v.invite_secret, v.secret);
+assert.equal(sealed.inviteId, v.invite_id);
+assert.equal(sealed.ciphertext.length, v.invite_payload.length, "invite payload length");
+assert.equal(await openInvite(v.invite_secret, sealed.ciphertext), v.secret);
+writeFileSync(new URL("../testdata/js_invite.txt", import.meta.url), sealed.ciphertext);
 
 console.log("ok  web/room.js matches Go vectors");

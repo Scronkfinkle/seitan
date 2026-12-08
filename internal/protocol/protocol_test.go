@@ -116,6 +116,14 @@ func TestWriteVectors(t *testing.T) {
 		"message_key":  s.Keys().MessageKeyString(),
 		"ciphertext":   ct,
 	}
+	k := fixedInvite()
+	payload, err := k.Seal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v["invite_secret"] = k.String()
+	v["invite_id"] = k.ID()
+	v["invite_payload"] = payload
 	b, _ := json.MarshalIndent(v, "", "  ")
 	os.MkdirAll("../../testdata", 0o755)
 	if err := os.WriteFile("../../testdata/vectors.json", b, 0o644); err != nil {
@@ -135,5 +143,83 @@ func TestReadJSVector(t *testing.T) {
 	}
 	if env.Body != "hi from js" {
 		t.Fatalf("body = %q", env.Body)
+	}
+}
+
+// fixedInvite is 0x20..0x3f, used for cross-language test vectors.
+func fixedInvite() InviteSecret {
+	var k InviteSecret
+	for i := range k {
+		k[i] = byte(0x20 + i)
+	}
+	return k
+}
+
+// TestReadJSInvite opens an invite payload sealed by the JS implementation.
+func TestReadJSInvite(t *testing.T) {
+	b, err := os.ReadFile("../../testdata/js_invite.txt")
+	if err != nil {
+		t.Skip("no JS invite vector; run web/room_test.mjs first")
+	}
+	got, err := fixedInvite().Open(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != fixedSecret() {
+		t.Fatal("JS invite opened to the wrong room secret")
+	}
+}
+
+func TestInviteRoundTrip(t *testing.T) {
+	room, _ := NewSecret()
+	k, _ := NewInvite()
+	payload, err := k.Seal(room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload) != InvitePayloadLen {
+		t.Fatalf("payload length %d, want %d", len(payload), InvitePayloadLen)
+	}
+	got, err := k.Open(payload)
+	if err != nil || got != room {
+		t.Fatalf("Open = %v, %v", got, err)
+	}
+	other, _ := NewInvite()
+	if _, err := other.Open(payload); err == nil {
+		t.Fatal("opened with the wrong invite")
+	}
+	if k.ID() == room.RoomID() || len(k.ID()) != 22 {
+		t.Fatalf("bad invite id %q", k.ID())
+	}
+	// The invite id is not derived like a room id from the same bytes.
+	if k.ID() == Secret(k).RoomID() {
+		t.Fatal("invite id collides with room id derivation")
+	}
+}
+
+func TestInviteLink(t *testing.T) {
+	k := fixedInvite()
+	link := InviteLink("https://example.com/", k)
+	if link != "https://example.com/i#"+k.String() {
+		t.Fatalf("link = %q", link)
+	}
+	server, got, err := ParseInviteLink(link)
+	if err != nil || server != "https://example.com" || got != k {
+		t.Fatalf("ParseInviteLink = %q, %v, %v", server, got, err)
+	}
+	if !IsInviteLink(link) || IsInviteLink(Link("https://example.com", fixedSecret())) {
+		t.Fatal("IsInviteLink")
+	}
+	// An invite link must never be mistaken for a room link, or vice versa.
+	if _, _, err := ParseLink(link); err == nil {
+		t.Fatal("ParseLink accepted an invite link")
+	}
+	if _, _, err := ParseInviteLink(Link("https://example.com", fixedSecret())); err == nil {
+		t.Fatal("ParseInviteLink accepted a room link")
+	}
+	for _, bad := range []string{"", "https://example.com/i", "https://example.com/i#short", "example.com/i#" + k.String()} {
+		if _, _, err := ParseInviteLink(bad); err == nil {
+			t.Errorf("ParseInviteLink(%q) succeeded", bad)
+		}
 	}
 }
