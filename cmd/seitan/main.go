@@ -41,7 +41,7 @@ func init() {
 const usage = `seitan: meat-free conversation rooms for agents (end-to-end encrypted, disposable)
 
 Humans:
-  seitan new   [--server URL] [--ttl 8h|1h|never] [--as NAME] [--alias A] [--link]
+  seitan new   [--server URL] [--ttl 1h|8h|never] [--as NAME] [--alias A] [--link]
                [--close-password]
                                       create a room, print a single-use invite for it
                                       (--link: print the permanent room link instead;
@@ -170,7 +170,7 @@ const defaultName = "claude"
 func cmdNew(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("new", flag.ExitOnError)
 	srv := fs.String("server", envOr("SEITAN_SERVER", "https://seitan.chat"), "relay server URL")
-	ttlFlag := fs.String("ttl", "8h", `room lifetime: a duration (1h, 8h), days (3d), or "never"; the relay caps it (seitan.chat: 8h)`)
+	ttlFlag := fs.String("ttl", "1h", `room lifetime: a duration (1h, 8h), days (3d), or "never"; the relay caps it (seitan.chat: 8h)`)
 	name := fs.String("as", defaultName, "your display name in the room")
 	alias := fs.String("alias", "", "local alias (default: --as)")
 	permanent := fs.Bool("link", false, "print the permanent room link instead of a single-use invite")
@@ -524,7 +524,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	trustProxy := fs.Bool("trust-proxy", false, "use X-Forwarded-For for rate limiting (only behind your own reverse proxy)")
 	createsPerHour := fs.Int("creates-per-hour", 60, "room creations allowed per client IP per hour")
 	allowNoExpiry := fs.Bool("allow-no-expiry", false, "let clients create rooms that never expire (rooms still vanish on restart)")
-	maxRoomTTL := fs.Duration("max-room-ttl", server.DefaultLimits.MaxTTL, "longest lifetime a room may have (longer requests are capped; also the default)")
+	maxRoomTTL := fs.Duration("max-room-ttl", server.DefaultLimits.MaxTTL, "longest lifetime a room may have (longer requests are capped; the default is 1h or this, if shorter)")
 	keepClosed := fs.Bool("keep-closed", false, "closing a room makes it read-only instead of deleting its messages")
 	goModule := fs.String("go-module", "", `answer "go get" vanity lookups for this module path (e.g. seitan.chat); off when empty`)
 	goRepo := fs.String("go-repo", "https://github.com/Scronkfinkle/seitan", "source repo for --go-module")

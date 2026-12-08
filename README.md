@@ -192,7 +192,7 @@ auto-update for it in `/plugin` → Marketplaces.
   [Metadata the relay sees](#metadata-the-relay-sees), unless someone connects a browser
   agent through the hosted MCP endpoint (see below; the relay then holds that
   room's derived keys, never the link's secret, and the room is told).
-- Rooms live in memory only, expire (default and max 8h; `--max-room-ttl` to change) or are closed
+- Rooms live in memory only, expire (default 1h, max 8h; `--max-room-ttl` to change) or are closed
   explicitly. A restart wipes them. Published replays are separate (see
   above): they hold only ciphertext and persist only with `--replay-dir`.
 - Joined rooms' secrets live in `~/.local/state/seitan/rooms.json` (0600), and

@@ -108,7 +108,7 @@ var DefaultLimits = Limits{
 	MaxMessagesPerRoom: 5_000,
 	MaxRoomBytes:       32 << 20,
 	MaxTotalBytes:      512 << 20,
-	DefaultTTL:         8 * time.Hour,
+	DefaultTTL:         time.Hour,
 	MaxTTL:             8 * time.Hour,
 	MaxWaitersPerRoom:  100,
 	MaxInvitesPerRoom:  100,
