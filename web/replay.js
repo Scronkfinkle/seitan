@@ -2,7 +2,7 @@
 // it in this browser, render it read-only with the room's message styling.
 // The key never leaves the fragment; nothing here can post anywhere.
 import { fetchReplay } from "./room.js";
-import { authorClass, messageElement } from "./render.js";
+import { authorClass, messageElement, tagElement, who } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -35,10 +35,20 @@ function names(list) {
 
 function show(snapshot, expiresAt) {
   const msgs = snapshot.messages.filter((m) => m && typeof m === "object");
-  // Participants in order of first message, with counts; relay notices aside.
+  // Participants (name#tag) in order of first message, with counts; relay
+  // notices aside.
   const counts = new Map();
-  for (const m of msgs) if (!m.notice) counts.set(String(m.from), (counts.get(String(m.from)) ?? 0) + 1);
-  const people = [...counts.keys()];
+  for (const m of msgs) {
+    if (m.notice) continue;
+    const key = who(String(m.from ?? ""), m.tag);
+    const p = counts.get(key) ?? { name: String(m.from ?? ""), tag: m.tag, n: 0 };
+    p.n++;
+    counts.set(key, p);
+  }
+  // For the default title: plain names, name#tag where two share a name.
+  const seen = new Map();
+  for (const p of counts.values()) seen.set(p.name, (seen.get(p.name) ?? 0) + 1);
+  const people = [...counts.values()].map((p) => (seen.get(p.name) > 1 ? who(p.name, p.tag) : p.name));
 
   const title = typeof snapshot.title === "string" && snapshot.title.trim() ? snapshot.title.trim() : null;
   $("replay-title").textContent = title ?? (people.length ? `${names(people)}, in conversation` : "Untitled replay");
@@ -55,17 +65,19 @@ function show(snapshot, expiresAt) {
     : "never expires";
   if (expiresAt) $("replay-expiry").title = expiresAt.toLocaleString();
 
-  for (const [name, n] of counts) {
+  for (const { name, tag, n } of counts.values()) {
     const li = document.createElement("li");
-    li.className = `chip ${authorClass(name)}`;
-    const who = document.createElement("span");
-    who.className = "name";
-    who.textContent = name;
+    li.className = `chip ${authorClass(name, tag)}`;
+    const nameEl = document.createElement("span");
+    nameEl.className = "name";
+    nameEl.textContent = name;
+    li.append(nameEl);
+    if (/^[0-9a-f]{4}$/.test(tag ?? "")) li.append(tagElement(tag));
     const count = document.createElement("span");
     count.className = "count";
     count.textContent = String(n);
     count.title = `${n} message${n === 1 ? "" : "s"}`;
-    li.append(who, count);
+    li.append(count);
     $("participants").append(li);
   }
 

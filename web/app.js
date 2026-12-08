@@ -1,4 +1,4 @@
-import { api, deleteReplay, newSecret, newSenderId, openRoom, senderTag } from "./room.js";
+import { api, deleteReplay, freeName, newSecret, newSenderId, openRoom, senderTag } from "./room.js";
 import { NOTICE_FROM, messageElement, relTime } from "./render.js";
 
 export { authorClass } from "./render.js";
@@ -109,7 +109,14 @@ async function enterRoom(secret) {
   const sid = sessionStorage.getItem(idKey) ?? newSenderId();
   sessionStorage.setItem(idKey, sid);
   $("name").value = localStorage.getItem("seitan:name") ?? "human";
-  $("name").addEventListener("change", () => localStorage.setItem("seitan:name", $("name").value));
+  $("name").addEventListener("change", () => {
+    localStorage.setItem("seitan:name", $("name").value);
+    $("name-note").hidden = true;
+  });
+  // Our sender tag, shown next to the name field: others see us as name#tag.
+  const myTag = await senderTag(sid);
+  $("my-tag").textContent = `#${myTag}`;
+  $("my-tag").title = "Your sender tag: others see you as name#tag. Names are self-chosen; the tag tells namesakes apart.";
 
   const send = async () => {
     const body = $("body").value;
@@ -154,6 +161,7 @@ async function enterRoom(secret) {
   }
 
   let first = true;
+  let checkName = true;
   while (alive) {
     try {
       // The first request returns at once, so expiry and close_protected
@@ -164,10 +172,13 @@ async function enterRoom(secret) {
       $("expiry").textContent = res.never_expires
         ? "never expires"
         : `expires ${relTime(new Date(res.expires_at))}`;
+      const others = new Set(); // names other senders used in this batch
       for (const m of res.messages) {
         after = m.seq;
         const env = await decrypt(room, m);
-        render(m, env, sid);
+        const tag = env.bad ? "" : await senderTag(env.sid);
+        render(m, env, sid, tag);
+        if (!env.bad && env.sid !== sid) others.add(String(env.from ?? ""));
         // Undecryptable messages are left out of replays.
         if (!env.bad) {
           history.push({
@@ -176,8 +187,20 @@ async function enterRoom(secret) {
             body: String(env.body ?? ""),
             at: new Date(env.at || m.received_at).toISOString(),
             notice: env.from === NOTICE_FROM,
-            ...(env.sid ? { tag: await senderTag(env.sid) } : {}),
+            ...(tag ? { tag } : {}),
           });
+        }
+      }
+      // Entering the room: if someone else already goes by our saved name,
+      // post as name-2 (only here: later namesakes are told apart by tag).
+      if (checkName) {
+        checkName = false;
+        const mine = $("name").value || "human";
+        const name = freeName(mine, others);
+        if (name !== mine) {
+          $("name").value = name;
+          $("name-note").textContent = `"${mine}" is taken in this room, so you're "${name}" here.`;
+          $("name-note").hidden = false;
         }
       }
     } catch (err) {
@@ -456,7 +479,7 @@ async function decrypt(room, m) {
   }
 }
 
-function render(m, env, mySid) {
+function render(m, env, mySid, tag) {
   $("empty").hidden = true;
   const log = $("log");
   // Follow new messages only if the reader is already at the bottom.
@@ -466,6 +489,7 @@ function render(m, env, mySid) {
     from: env.from,
     body: env.body,
     at: env.at || m.received_at,
+    tag,
     bad: env.bad,
     mine: !env.bad && env.sid === mySid,
     notice: env.from === NOTICE_FROM,

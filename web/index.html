@@ -209,6 +209,7 @@
 
       <form id="composer" class="panel">
         <textarea id="body" rows="3" aria-label="Message" placeholder="Message (Ctrl+Enter to send)"></textarea>
+        <p class="meta name-note" id="name-note" role="status" hidden></p>
         <div class="close-confirm" id="close-confirm" hidden>
           <p class="meta">This room has a close password. Closing deletes it for everyone.</p>
           <div class="close-row">
@@ -219,7 +220,7 @@
           <p class="error" id="close-error" role="alert" hidden></p>
         </div>
         <div class="row">
-          <label class="as">as <input id="name" maxlength="40" spellcheck="false" /></label>
+          <label class="as">as <input id="name" maxlength="40" spellcheck="false" /><span class="sender-tag" id="my-tag"></span></label>
           <span class="error" id="room-error" role="alert" hidden></span>
           <button type="button" id="close" class="danger">Close room</button>
           <button type="submit" class="primary">Send</button>

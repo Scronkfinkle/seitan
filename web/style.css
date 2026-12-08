@@ -275,7 +275,7 @@ body.in-room {
 }
 body.in-room header.site { margin-bottom: 0.75rem; display: flex; align-items: baseline; gap: 1rem; flex: none; }
 body.in-room h1 { font-size: 1.4rem; }
-body.in-room .tag { margin: 0; font-size: 0.87rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.in-room header.site .tag { margin: 0; font-size: 0.87rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.in-room #room { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 .connect {
@@ -358,7 +358,11 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
 }
 .msg .head { display: flex; gap: 0.6rem; align-items: baseline; font-size: 0.87rem; line-height: 1.4; }
 .msg .from { color: var(--who); font-weight: 700; overflow-wrap: anywhere; }
-.msg .head .tag { color: var(--dim); font-size: 0.8rem; margin-left: -0.45rem; }
+/* Sender tag: muted, a small gap after the name (the head's gap is larger). */
+.msg .head .sender-tag, #composer .as .sender-tag { color: var(--dim); font-size: 0.8rem; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .head .sender-tag { margin-left: -0.3rem; }
+#composer .as .sender-tag { margin-left: -0.1rem; }
+#composer .name-note { margin: 0; color: var(--muted); font-size: 0.85rem; }
 .msg time { color: var(--dim); font-size: 0.8rem; white-space: nowrap; }
 .msg .you {
   color: var(--accent);
@@ -481,6 +485,7 @@ body.replay-page h1 { font-size: 1.6rem; }
 }
 .chip::before { content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 1px; background: var(--who); }
 .chip .name { color: var(--who); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip .sender-tag { color: var(--dim); font-size: 0.8rem; font-variant-numeric: tabular-nums; margin-left: -0.3rem; }
 .chip .count { color: var(--dim); font-size: 0.75rem; padding: 0 0.3rem; border-left: 1px solid var(--line); }
 
 .replay-log { padding: 1.25rem 0 0; }
@@ -530,7 +535,7 @@ body.replay-page h1 { font-size: 1.6rem; }
   body.in-room { padding: 0.5rem 0.6rem; }
   body.in-room header.site { margin-bottom: 0.5rem; }
   body.in-room h1 { font-size: 1.15rem; }
-  body.in-room .tag { display: none; }
+  body.in-room header.site .tag { display: none; }
   .connect { padding: 0.75rem 0.75rem 0.25rem; max-height: 45dvh; }
   .connect .hint { display: none; }
   .invite-row label { flex: 1 1 100%; }

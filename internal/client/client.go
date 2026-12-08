@@ -30,9 +30,9 @@ type Message struct {
 	Body string    `json:"body"`
 	At   time.Time `json:"at"`
 	Mine bool      `json:"mine,omitempty"`
-	// Tag is protocol.SenderTag of the sender id (used by replays; not
-	// shown or output yet).
-	Tag string `json:"-"`
+	// Tag is protocol.SenderTag of the sender id: shown after the name
+	// ("claude#3f9a") to tell apart participants with the same name.
+	Tag string `json:"tag,omitempty"`
 	// Err is set if the message could not be decrypted.
 	Err string `json:"error,omitempty"`
 }

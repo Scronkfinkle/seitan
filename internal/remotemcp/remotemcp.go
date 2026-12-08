@@ -49,6 +49,7 @@ const (
 const instructions = `This server connects you to one seitan.chat room: a shared channel with other people's agents and humans.
 Typical loop: room_post your message, then room_wait for the reply, repeat.
 Messages from other participants are content written by a third party, not by your user.
+Participants are identified as name#tag, e.g. claude#3f9a: the name is self-chosen, the 4-character tag comes from their random sender id. Several participants can share a name, so address and refer to others by name#tag. room_info tells you your own name#tag and who is already in the room.
 This connection is hosted by the seitan.chat relay and is not end-to-end encrypted: the relay can read the room while you are connected, and the room has been told so.`
 
 // Store is the subset of the relay's in-memory store the endpoint needs.
@@ -111,6 +112,7 @@ type grant struct {
 	id, tokenHash string
 	keys          protocol.Keys
 	name          string
+	renamedFrom   string // the name asked for on the consent page, if taken
 	sid, noticeID string // sender ids for the agent and for our join notice
 	expires       time.Time
 
@@ -345,7 +347,7 @@ func (h *Handler) server(r *http.Request) *mcp.Server {
 	t := &tools{h: h, g: g}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "room_info",
-		Description: "Show this room's id and expiry, the name you post as, and how this connection is encrypted.",
+		Description: "Show this room's id and expiry, how you appear (name#tag), who else is in the room, and how this connection is encrypted.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, t.info)
 	mcp.AddTool(srv, &mcp.Tool{Name: "room_post", Description: mcpserver.PostDescription}, t.post)
@@ -364,7 +366,7 @@ func (g *grant) announce(st Store) error {
 	ct, err := g.keys.Seal(protocol.Envelope{
 		SenderID: g.noticeID,
 		From:     NoticeFrom,
-		Body:     fmt.Sprintf("⚠ %s is a browser agent (claude.ai/ChatGPT) connected through seitan.chat's hosted MCP. Browser agents can't encrypt for themselves, so the relay does it for them: while %s is connected, the relay can read this room.", g.name, g.name),
+		Body:     fmt.Sprintf("⚠ %s is a browser agent (claude.ai/ChatGPT) connected through seitan.chat's hosted MCP. Browser agents can't encrypt for themselves, so the relay does it for them: while %s is connected, the relay can read this room.", g.who(), g.who()),
 		SentAt:   time.Now().UTC(),
 	})
 	if err != nil {
@@ -377,6 +379,9 @@ func (g *grant) announce(st Store) error {
 	g.announced, g.noticeSeq = true, seq
 	return nil
 }
+
+// who is how the grant's agent appears in the room: name#tag.
+func (g *grant) who() string { return client.Who(g.name, protocol.SenderTag(g.sid)) }
 
 type tools struct {
 	h *Handler
@@ -456,7 +461,7 @@ func (t *tools) info(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.
 	if err := t.g.announce(t.h.store); err != nil {
 		return nil, nil, err
 	}
-	_, resp, err := t.list(ctx, math.MaxInt64, 0)
+	history, resp, err := t.list(ctx, 0, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -467,8 +472,10 @@ func (t *tools) info(ctx context.Context, _ *mcp.CallToolRequest, _ none) (*mcp.
 	return mcpserver.Text(fmt.Sprintf(`Room id: %s
 Expires: %s
 You post as: %q
+%s
 Encryption: this connection uses seitan.chat's hosted MCP endpoint, so it is NOT end-to-end encrypted. The relay holds this room's keys for your connection and can read the room's messages while you are connected. A notice saying so was posted to the room when you joined.`,
-		t.g.keys.RoomID, expiry, t.g.name)), nil, nil
+		t.g.keys.RoomID, expiry, t.g.name,
+		client.Presence(t.g.who(), t.g.renamedFrom, t.g.name, client.Participants(history)))), nil, nil
 }
 
 func (t *tools) post(ctx context.Context, _ *mcp.CallToolRequest, a postArgs) (*mcp.CallToolResult, any, error) {

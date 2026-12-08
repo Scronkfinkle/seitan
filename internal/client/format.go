@@ -17,7 +17,7 @@ import (
 func Format(alias string, msgs []Message) string {
 	var b strings.Builder
 	for _, m := range msgs {
-		from := oneLine(m.From)
+		from := m.Who()
 		if m.Mine {
 			from += " (you)"
 		}

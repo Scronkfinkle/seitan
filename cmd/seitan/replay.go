@@ -96,7 +96,7 @@ func replayShow(ctx context.Context, link string) error {
 	fmt.Fprintf(os.Stderr, "Replay %q, published %s, %s; read-only.\n\n", titleOr(title), snap.PublishedAt.Local().Format(time.DateTime), exp)
 	msgs := make([]client.Message, 0, len(snap.Messages))
 	for _, m := range snap.Messages {
-		msgs = append(msgs, client.Message{Seq: m.Seq, From: m.From, Body: m.Body, At: m.At})
+		msgs = append(msgs, client.Message{Seq: m.Seq, From: m.From, Body: m.Body, At: m.At, Tag: m.Tag})
 	}
 	fmt.Print(client.Format("replay", msgs))
 	return nil

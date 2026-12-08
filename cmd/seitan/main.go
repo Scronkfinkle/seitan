@@ -241,11 +241,12 @@ func cmdJoin(ctx context.Context, args []string) error {
 	if len(pos) != 1 {
 		return errors.New("usage: seitan join LINK [--as NAME] [--alias A]")
 	}
-	j, err := client.Join(ctx, pos[0], client.JoinOptions{Name: *name, Alias: *alias})
+	j, err := client.Join(ctx, pos[0], client.JoinOptions{Name: *name, Alias: *alias, UniqueName: true})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Joined as %q (alias %q, now the default room); room %s.\n", j.Membership.Name, j.Membership.Alias, client.Expiry(j.ExpiresAt))
+	fmt.Fprintln(os.Stderr, j.Presence())
 	return nil
 }
 
@@ -321,7 +322,7 @@ func cmdList(ctx context.Context, args []string) error {
 		if m.Alias == st.Default {
 			mark = "*"
 		}
-		fmt.Printf("%s %-16s as %-16s %s\n", mark, m.Alias, m.Name, m.Server)
+		fmt.Printf("%s %-16s as %-21s %s\n", mark, m.Alias, m.Who(), m.Server)
 	}
 	return nil
 }

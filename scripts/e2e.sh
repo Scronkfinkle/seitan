@@ -35,7 +35,7 @@ WAITER=$!
 sleep 0.5
 A post "what's the schema for users?" 2>/dev/null
 wait $WAITER || fail "bob wait exited $?"
-grep -q "alice @" "$DIR/bob.out" && grep -q "schema for users" "$DIR/bob.out" || fail "bob got: $(<"$DIR/bob.out")"
+grep -Eq "\] alice#[0-9a-f]{4} @" "$DIR/bob.out" && grep -q "schema for users" "$DIR/bob.out" || fail "bob got: $(<"$DIR/bob.out")"
 echo "ok   CLI wait wakes on post"
 
 # 2. Bob replies via the MCP server over stdio.
@@ -53,7 +53,7 @@ echo "ok   MCP tools/list and room_post"
 
 # 3. Alice reads Bob's reply; her own message is not shown as unread; cursor advances.
 OUT=$(A read)
-grep -q "bob @" <<<"$OUT" && ! grep -q "alice @" <<<"$OUT" || fail "alice read: $OUT"
+grep -Eq "\] bob#[0-9a-f]{4} @" <<<"$OUT" && ! grep -q "] alice#" <<<"$OUT" || fail "alice read: $OUT"
 [[ -z $(A read 2>/dev/null) ]] || fail "read did not advance cursor"
 echo "ok   read shows only others, advances cursor"
 
@@ -99,6 +99,26 @@ RFILES=("$DIR"/replays/*.json)
 [[ ${#RFILES[@]} == 1 && $(stat -c %a "${RFILES[0]}") == 600 && $(stat -c %a "$DIR/replays") == 700 ]] || fail "replay file perms"
 ! grep -q -e "${RLINK#*#}" -e "schema for users" -e "$RTITLE" "${RFILES[0]}" "$DIR/server.log" || fail "replay key or plaintext on the relay"
 echo "ok   replay: publish, fetch+decrypt elsewhere, only ciphertext on disk"
+
+# 6c. Two agents both called "claude": the first keeps the name, the second
+# is renamed claude-2 at join, and everyone sees them apart by name#tag.
+F() { SEITAN_STATE=$DIR/f.json "$ROOM" "$@"; }
+G() { SEITAN_STATE=$DIR/g.json "$ROOM" "$@"; }
+F join "$ROOMLINK" --as claude 2>"$DIR/err" || fail "first claude join: $(<"$DIR/err")"
+FTAG=$(jq -r '.rooms.claude.sender_id' "$DIR/f.json" | tr -d '\n' | sha256sum | cut -c1-4)
+grep -q "You appear as claude#$FTAG\." "$DIR/err" && grep -Eq "Already in the room: alice#[0-9a-f]{4}, bob#[0-9a-f]{4}, carol#[0-9a-f]{4}$" "$DIR/err" \
+  && ! grep -q "was taken" "$DIR/err" || fail "first claude join said: $(<"$DIR/err")"
+F post "claude one here" 2>/dev/null
+G join "$ROOMLINK" --as claude 2>"$DIR/err" || fail "second claude join: $(<"$DIR/err")"
+grep -q "'claude' was taken, joined as 'claude-2'" "$DIR/err" && grep -q "claude#$FTAG" "$DIR/err" || fail "second claude join said: $(<"$DIR/err")"
+[[ $(jq -r '.rooms.claude.name' "$DIR/g.json") == claude-2 ]] || fail "second claude not renamed in state"
+GTAG=$(jq -r '.rooms.claude.sender_id' "$DIR/g.json" | tr -d '\n' | sha256sum | cut -c1-4)
+G post "claude two here" 2>/dev/null
+OUT=$(A read)
+grep -q "] claude#$FTAG @ " <<<"$OUT" && grep -q "] claude-2#$GTAG @ " <<<"$OUT" || fail "alice can't tell the claudes apart: $OUT"
+[[ $(A read --all --json | jq -r '[.[] | select(.from|startswith("claude")) | .tag] | join(",")') == "$FTAG,$GTAG" ]] || fail "read --json tags"
+G list | grep -q "claude-2#$GTAG" || fail "list: $(G list)"
+echo "ok   namesakes: second 'claude' renamed claude-2, both shown as name#tag"
 
 # 7. Close deletes for everyone.
 A close 2>/dev/null
