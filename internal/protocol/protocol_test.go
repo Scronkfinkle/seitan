@@ -68,6 +68,38 @@ func TestDerivationsDistinct(t *testing.T) {
 	}
 }
 
+// TestKeysMatchSecret checks that sealing from derived keys alone is
+// interchangeable with sealing from the secret.
+func TestKeysMatchSecret(t *testing.T) {
+	s, _ := NewSecret()
+	k := s.Keys()
+	if k.RoomID != s.RoomID() || k.AccessToken != s.AccessToken() {
+		t.Fatal("keys differ from secret derivations")
+	}
+	parsed, err := ParseKeys(k.RoomID, k.AccessToken, k.MessageKeyString())
+	if err != nil || parsed != k {
+		t.Fatalf("ParseKeys round trip: %v", err)
+	}
+	ct, _ := parsed.Seal(Envelope{Body: "from keys"})
+	if env, err := s.Open(ct); err != nil || env.Body != "from keys" {
+		t.Fatalf("secret cannot open keys ciphertext: %v", err)
+	}
+	ct, _ = s.Seal(Envelope{Body: "from secret"})
+	if env, err := parsed.Open(ct); err != nil || env.Body != "from secret" {
+		t.Fatalf("keys cannot open secret ciphertext: %v", err)
+	}
+	for _, bad := range [][3]string{
+		{"short", k.AccessToken, k.MessageKeyString()},
+		{k.RoomID, "short", k.MessageKeyString()},
+		{k.RoomID, k.AccessToken, "short"},
+		{k.RoomID, k.AccessToken, k.MessageKeyString() + "AA"},
+	} {
+		if _, err := ParseKeys(bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("ParseKeys(%q) succeeded", bad)
+		}
+	}
+}
+
 // TestWriteVectors writes testdata/vectors.json, consumed by web/room_test.mjs
 // to check the browser implementation matches byte for byte.
 func TestWriteVectors(t *testing.T) {
@@ -81,6 +113,7 @@ func TestWriteVectors(t *testing.T) {
 		"room_id":      s.RoomID(),
 		"access_token": s.AccessToken(),
 		"token_hash":   HashToken(s.AccessToken()),
+		"message_key":  s.Keys().MessageKeyString(),
 		"ciphertext":   ct,
 	}
 	b, _ := json.MarshalIndent(v, "", "  ")

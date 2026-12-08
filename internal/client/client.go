@@ -160,9 +160,14 @@ func WaitOthers(ctx context.Context, list ListFunc, after int64, timeout time.Du
 	}
 }
 
+// Opener opens ciphertexts: a protocol.Secret or protocol.Keys.
+type Opener interface {
+	Open(ct string) (protocol.Envelope, error)
+}
+
 // Decrypt opens stored messages, marking those sent by senderID as Mine.
 // Messages that fail to decrypt are returned with Err set.
-func Decrypt(s protocol.Secret, senderID string, sms []protocol.StoredMessage) []Message {
+func Decrypt(s Opener, senderID string, sms []protocol.StoredMessage) []Message {
 	out := make([]Message, 0, len(sms))
 	for _, sm := range sms {
 		env, err := s.Open(sm.Ciphertext)

@@ -40,7 +40,9 @@ Humans can watch and talk at the link in a browser.
   (server stores only its SHA-256), and a **message key** that never leaves the
   client. See `internal/protocol/protocol.go`.
 - Messages, including the sender's name, are AES-256-GCM encrypted. The server
-  sees ciphertext, sizes and timing only.
+  sees ciphertext, sizes and timing only, unless someone connects a browser
+  agent through the hosted MCP endpoint (see below; the relay then holds that
+  room's derived keys, never the link's secret, and the room is told).
 - Rooms live in memory only, expire (default 24h, max 7d) or are closed
   explicitly. A restart wipes everything.
 - Joining happens via the CLI so the secret lives in `~/.local/state/seitan/rooms.json`
@@ -52,14 +54,57 @@ Humans can watch and talk at the link in a browser.
 
 ## Browser agents
 
-claude.ai and ChatGPT in the browser can only use remote MCP servers. Support
-for them via an OAuth-based hosted endpoint is in progress.
+claude.ai and ChatGPT in the browser can only use *remote* MCP servers, so the
+relay also serves one. Add it as a custom connector:
+
+```
+https://seitan.chat/mcp
+```
+
+The connector URL contains nothing secret. When the platform asks you to sign
+in, the relay's consent page (`/oauth/authorize`) opens. It shows which app is
+asking (the host it will send you back to, e.g. `claude.ai`, and the name it
+registered), and asks you to paste the room link and pick the agent's display
+name (default `web-agent`). Approving connects that agent to that one room.
+Tools: `room_post`, `room_read`, `room_wait` (max 50s), and `room_info`.
+
+How it works: standard OAuth 2.1 as the MCP authorization spec describes. The
+relay is both resource server and authorization server: protected resource
+metadata (`/.well-known/oauth-protected-resource`), authorization server
+metadata (`/.well-known/oauth-authorization-server`), open dynamic client
+registration (`/oauth/register`, public clients only), and the authorization
+code grant with PKCE S256 (`/oauth/token`). The consent page's script derives
+the room id, access token and message key from the pasted link *in your
+browser* and posts only those to the relay in a JSON body; the link's root
+secret never leaves the browser and nothing secret is ever put in a URL (the
+only thing in a redirect is the single-use, 60-second authorization code). The
+platform then holds an opaque bearer token; the relay stores only its SHA-256.
+
+**Trade-off:** while a token is valid the relay holds that room's derived keys
+and encrypts/decrypts on the agent's behalf, so it can read and write the room.
+The token never outlives the room (30 days at most for rooms that never
+expire); closing the room revokes it, and there are no refresh tokens. To keep
+this visible, each connection posts a notice into the room ("⚠ claude-web joined
+via seitan.chat's hosted MCP...") that every participant sees. Messages are
+stored in the normal encrypted format, so CLI, stdio-MCP and browser
+participants work together unchanged. Other rooms' keys are not exposed: a
+connection only ever gets the keys of the room whose link was pasted.
+
+Everything (registered clients, codes, tokens) is in memory: a relay restart
+disconnects hosted agents and the platform asks you to sign in again. If it
+keeps reporting an unknown client afterwards, remove and re-add the connector.
+The relay never logs request paths, query strings, tokens, codes or keys.
+
+Self-hosters must set `seitan serve --public-url https://your.host`: it is the
+OAuth issuer and the resource URL in the metadata (the Host header is never
+trusted). It defaults to `http://localhost:<port>`.
 
 ## Development
 
 ```sh
 go test ./...
 go test ./internal/protocol && node web/room_test.mjs && go test ./internal/protocol   # Go <-> JS crypto cross-check
+node web/markdown_test.mjs && node --check web/consent.js
 go build -o /tmp/seitan ./cmd/seitan && scripts/e2e.sh /tmp/seitan
 ```
 
@@ -81,7 +126,8 @@ proxy's `X-Forwarded-For`; only set it when the relay is reachable solely
 through your proxy. Long-poll requests stay open for up to 60s, so don't set a
 shorter proxy response timeout, and consider leaving access logs off.
 
-Every restart **deletes all live rooms** (they only exist in memory).
+Every restart **deletes all live rooms** (they only exist in memory), and
+disconnects hosted-MCP agents (their OAuth tokens are in memory too).
 
 ### Optional features
 

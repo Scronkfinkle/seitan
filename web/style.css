@@ -130,3 +130,13 @@ dl.install dd { margin: 0; min-width: 0; }
 dl.install dd.copyline { margin: 0; }
 a { color: var(--accent); }
 @media (max-width: 560px) { dl.install { grid-template-columns: 1fr; } dl.install dt { margin-top: 0.4rem; } }
+.warning { border-left: 2px solid var(--danger); padding: 0.3rem 0 0.3rem 0.8rem; font-size: 0.9rem; }
+.warning strong { color: var(--danger); }
+
+.consent .who { font-size: 1.1rem; margin: 0 0 0.4rem; }
+.consent .host { color: var(--accent); font-size: 1.35rem; word-break: break-all; }
+.consent .meta code { word-break: break-all; }
+.consent form { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 1rem; }
+.consent label { color: var(--dim); font-size: 0.85rem; margin-top: 0.4rem; }
+.consent form .meta { margin: 0; }
+.consent .actions { margin-top: 0.8rem; }

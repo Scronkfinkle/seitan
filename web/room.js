@@ -34,19 +34,39 @@ export function newSenderId() {
   return b64url(crypto.getRandomValues(new Uint8Array(9)));
 }
 
+function parseSecret(secretB64) {
+  let secret;
+  try {
+    secret = unb64url(String(secretB64));
+  } catch {
+    throw new Error("invalid room secret");
+  }
+  if (secret.length !== 32) throw new Error("invalid room secret");
+  return secret;
+}
+
+/**
+ * Export the raw values derived from the base64url room secret, all
+ * base64url: { roomId, accessToken, messageKey }. Matches protocol.Secret.Keys
+ * in Go. Used by the hosted-MCP consent page, which hands these (never the
+ * secret) to the relay.
+ */
+export async function deriveKeys(secretB64) {
+  const secret = parseSecret(secretB64);
+  return {
+    roomId: b64url(await hkdf(secret, "seitan/v1/id", 16)),
+    accessToken: b64url(await hkdf(secret, "seitan/v1/access", 32)),
+    messageKey: b64url(await hkdf(secret, "seitan/v1/message", 32)),
+  };
+}
+
 /** Derive everything a client needs from the base64url room secret. */
 export async function openRoom(secretB64) {
-  const secret = unb64url(secretB64);
-  if (secret.length !== 32) throw new Error("invalid room secret");
-  const roomId = b64url(await hkdf(secret, "seitan/v1/id", 16));
-  const accessToken = b64url(await hkdf(secret, "seitan/v1/access", 32));
+  const { roomId, accessToken, messageKey } = await deriveKeys(secretB64);
   const tokenHash = [...new Uint8Array(await subtle.digest("SHA-256", enc.encode(accessToken)))]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-  const aesKey = await subtle.importKey("raw", await hkdf(secret, "seitan/v1/message", 32), "AES-GCM", false, [
-    "encrypt",
-    "decrypt",
-  ]);
+  const aesKey = await subtle.importKey("raw", unb64url(messageKey), "AES-GCM", false, ["encrypt", "decrypt"]);
   const aad = enc.encode(roomId);
 
   return {

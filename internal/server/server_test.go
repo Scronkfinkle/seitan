@@ -14,7 +14,10 @@ import (
 
 func setup(t *testing.T, l server.Limits) (*httptest.Server, func(name string) *client.Conn, protocol.Secret) {
 	t.Helper()
-	s := server.New(server.Options{Limits: l})
+	s, err := server.New(server.Options{Limits: l})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	secret, _ := protocol.NewSecret()

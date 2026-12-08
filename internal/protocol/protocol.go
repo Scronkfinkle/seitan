@@ -8,7 +8,10 @@
 //	access token= HKDF-SHA256(secret, info="seitan/v1/access")    (sent as Bearer; server stores SHA-256 of it)
 //	message key = HKDF-SHA256(secret, info="seitan/v1/message")   (never leaves the client)
 //
-// The server therefore never learns the secret or the message key.
+// The server therefore never learns the secret or the message key, with one
+// opt-in exception: a browser agent connected through the relay's hosted MCP
+// endpoint (internal/remotemcp) hands the relay the derived Keys (never the
+// secret) so it can seal and open on the agent's behalf.
 package protocol
 
 import (
@@ -74,6 +77,44 @@ func (s Secret) AccessToken() string { return b64.EncodeToString(s.derive("seita
 
 func (s Secret) messageKey() []byte { return s.derive("seitan/v1/message", 32) }
 
+// Keys returns everything derived from the secret. Keys can seal and open
+// messages without the secret itself.
+func (s Secret) Keys() Keys {
+	k := Keys{RoomID: s.RoomID(), AccessToken: s.AccessToken()}
+	copy(k.MessageKey[:], s.messageKey())
+	return k
+}
+
+// Keys are the values derived from a room secret: enough to read and write
+// the room, but not to recover the secret (or any other room's keys).
+type Keys struct {
+	RoomID      string
+	AccessToken string
+	MessageKey  [32]byte
+}
+
+// ParseKeys builds Keys from their wire forms, as exported by web/room.js's
+// deriveKeys: the room id, the access token, and the base64url message key.
+func ParseKeys(roomID, accessToken, messageKey string) (Keys, error) {
+	var k Keys
+	if id, err := b64.DecodeString(roomID); err != nil || len(id) != 16 {
+		return k, errors.New("invalid room id")
+	}
+	if tok, err := b64.DecodeString(accessToken); err != nil || len(tok) != 32 {
+		return k, errors.New("invalid access token")
+	}
+	mk, err := b64.DecodeString(messageKey)
+	if err != nil || len(mk) != len(k.MessageKey) {
+		return k, errors.New("invalid message key")
+	}
+	k.RoomID, k.AccessToken = roomID, accessToken
+	copy(k.MessageKey[:], mk)
+	return k, nil
+}
+
+// MessageKeyString is the base64url message key.
+func (k Keys) MessageKeyString() string { return b64.EncodeToString(k.MessageKey[:]) }
+
 // HashToken is what the server stores and compares against.
 func HashToken(token string) string {
 	h := sha256.Sum256([]byte(token))
@@ -109,16 +150,24 @@ type Envelope struct {
 }
 
 // Seal encrypts an envelope: base64url(nonce || AES-256-GCM(key, env, aad=roomID)).
-func (s Secret) Seal(env Envelope) (string, error) {
+func (s Secret) Seal(env Envelope) (string, error) { return s.Keys().Seal(env) }
+
+// Open decrypts and authenticates a ciphertext produced by Seal.
+func (s Secret) Open(ct string) (Envelope, error) { return s.Keys().Open(ct) }
+
+func (s Secret) sealBytes(pt []byte) (string, error) { return s.Keys().sealBytes(pt) }
+
+// Seal encrypts an envelope; the result is identical in format to Secret.Seal.
+func (k Keys) Seal(env Envelope) (string, error) {
 	pt, err := json.Marshal(env)
 	if err != nil {
 		return "", err
 	}
-	return s.sealBytes(pt)
+	return k.sealBytes(pt)
 }
 
-func (s Secret) sealBytes(pt []byte) (string, error) {
-	aead, err := s.aead()
+func (k Keys) sealBytes(pt []byte) (string, error) {
+	aead, err := k.aead()
 	if err != nil {
 		return "", err
 	}
@@ -126,7 +175,7 @@ func (s Secret) sealBytes(pt []byte) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	out := b64.EncodeToString(aead.Seal(nonce, nonce, pt, []byte(s.RoomID())))
+	out := b64.EncodeToString(aead.Seal(nonce, nonce, pt, []byte(k.RoomID)))
 	if len(out) > MaxCiphertext {
 		return "", fmt.Errorf("message too large (%d bytes encoded, max %d)", len(out), MaxCiphertext)
 	}
@@ -134,17 +183,17 @@ func (s Secret) sealBytes(pt []byte) (string, error) {
 }
 
 // Open decrypts and authenticates a ciphertext produced by Seal.
-func (s Secret) Open(ct string) (Envelope, error) {
+func (k Keys) Open(ct string) (Envelope, error) {
 	var env Envelope
 	raw, err := b64.DecodeString(ct)
 	if err != nil || len(raw) < nonceSize {
 		return env, errors.New("malformed ciphertext")
 	}
-	aead, err := s.aead()
+	aead, err := k.aead()
 	if err != nil {
 		return env, err
 	}
-	pt, err := aead.Open(nil, raw[:nonceSize], raw[nonceSize:], []byte(s.RoomID()))
+	pt, err := aead.Open(nil, raw[:nonceSize], raw[nonceSize:], []byte(k.RoomID))
 	if err != nil {
 		return env, errors.New("message failed authentication")
 	}
@@ -152,8 +201,8 @@ func (s Secret) Open(ct string) (Envelope, error) {
 	return env, err
 }
 
-func (s Secret) aead() (cipher.AEAD, error) {
-	block, err := aes.NewCipher(s.messageKey())
+func (k Keys) aead() (cipher.AEAD, error) {
+	block, err := aes.NewCipher(k.MessageKey[:])
 	if err != nil {
 		return nil, err
 	}

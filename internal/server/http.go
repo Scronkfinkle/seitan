@@ -5,15 +5,15 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/ratelimit"
+	"seitan.chat/internal/remotemcp"
 	"seitan.chat/web"
 )
 
@@ -31,6 +31,14 @@ type Options struct {
 	TrustProxy bool
 	// CreatesPerHour limits room creation per client IP.
 	CreatesPerHour int
+	// PublicURL is the relay's public origin (e.g. https://seitan.chat), used
+	// as the OAuth issuer and MCP resource URL. Default http://localhost:8080.
+	PublicURL string
+	// Version is reported by the hosted MCP endpoint.
+	Version string
+	// Remote overrides hosted MCP options (PublicURL, Version and ClientIP
+	// are filled in from the fields above).
+	Remote remotemcp.Options
 	// GoImport enables vanity import paths for `go install`; off when empty.
 	GoImport GoImport
 }
@@ -38,17 +46,35 @@ type Options struct {
 type Server struct {
 	store *Store
 	opts  Options
-	rl    *rateLimiter
-	// remote serves the hosted (not end-to-end encrypted) MCP endpoint.
+	rl    *ratelimit.Limiter
+	// remote serves the hosted (not end-to-end encrypted) MCP endpoint and
+	// its OAuth authorization server.
+	remote *remotemcp.Handler
 }
 
-func New(opts Options) *Server {
+func New(opts Options) (*Server, error) {
 	if opts.CreatesPerHour == 0 {
 		opts.CreatesPerHour = 60
 	}
-	s := &Server{store: NewStore(opts.Limits), opts: opts, rl: newRateLimiter(opts.CreatesPerHour, time.Hour)}
-	return s
+	if opts.PublicURL == "" {
+		opts.PublicURL = "http://localhost:8080"
+	}
+	s := &Server{store: NewStore(opts.Limits), opts: opts, rl: ratelimit.New(opts.CreatesPerHour, time.Hour)}
+	ro := opts.Remote
+	ro.PublicURL, ro.Version, ro.ClientIP = opts.PublicURL, opts.Version, s.clientIP
+	remote, err := remotemcp.New(s.store, ro)
+	if err != nil {
+		return nil, err
+	}
+	s.remote = remote
+	return s, nil
 }
+
+// Store exposes the in-memory store (for tests).
+func (s *Server) Store() *Store { return s.store }
+
+// Remote exposes the hosted MCP handler (for tests).
+func (s *Server) Remote() *remotemcp.Handler { return s.remote }
 
 // Run starts the background sweeper; stop by closing done.
 func (s *Server) Run(done <-chan struct{}) {
@@ -58,7 +84,8 @@ func (s *Server) Run(done <-chan struct{}) {
 		select {
 		case <-t.C:
 			s.store.Sweep()
-			s.rl.sweep()
+			s.rl.Sweep()
+			s.remote.Sweep()
 		case <-done:
 			return
 		}
@@ -72,10 +99,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.list)
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.delete)
 	mux.HandleFunc("GET /api/info", s.info)
+	// Hosted MCP for browser agents at /mcp, plus its OAuth endpoints; see
+	// internal/remotemcp.
+	s.remote.Register(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 
 	static, _ := fs.Sub(web.FS, ".")
 	files := http.FileServerFS(static)
+	mux.HandleFunc("GET /static/consent.html", http.NotFound) // a template, served at /oauth/authorize
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/r", http.StatusFound) })
 	mux.HandleFunc("GET /r", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "index.html") })
 	mux.Handle("GET /static/", http.StripPrefix("/static/", files))
@@ -102,7 +133,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, http.StatusBadRequest, "invalid room id")
 		return
 	}
-	if !s.rl.allow(s.clientIP(r)) {
+	if !s.rl.Allow(s.clientIP(r)) {
 		httpErr(w, http.StatusTooManyRequests, "too many rooms created, try later")
 		return
 	}
@@ -178,19 +209,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-func (s *Server) clientIP(r *http.Request) string {
-	if s.opts.TrustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			return strings.TrimSpace(parts[len(parts)-1])
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+func (s *Server) clientIP(r *http.Request) string { return ratelimit.ClientIP(r, s.opts.TrustProxy) }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
@@ -234,49 +253,4 @@ func storeErr(w http.ResponseWriter, err error) {
 		slog.Error("store", "err", err)
 		httpErr(w, http.StatusInternalServerError, "internal error")
 	}
-}
-
-type rateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	hits   map[string][]time.Time
-}
-
-func newRateLimiter(limit int, window time.Duration) *rateLimiter {
-	return &rateLimiter{limit: limit, window: window, hits: map[string][]time.Time{}}
-}
-
-func (l *rateLimiter) allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	h := prune(l.hits[key], now.Add(-l.window))
-	if len(h) >= l.limit {
-		l.hits[key] = h
-		return false
-	}
-	l.hits[key] = append(h, now)
-	return true
-}
-
-func (l *rateLimiter) sweep() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cutoff := time.Now().Add(-l.window)
-	for k, h := range l.hits {
-		if h = prune(h, cutoff); len(h) == 0 {
-			delete(l.hits, k)
-		} else {
-			l.hits[k] = h
-		}
-	}
-}
-
-func prune(h []time.Time, cutoff time.Time) []time.Time {
-	i := 0
-	for i < len(h) && h[i].Before(cutoff) {
-		i++
-	}
-	return h[i:]
 }

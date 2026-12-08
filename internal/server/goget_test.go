@@ -18,9 +18,16 @@ func TestGoGetVanityImport(t *testing.T) {
 		return rec.Code, string(b)
 	}
 
-	on := server.New(server.Options{Limits: server.DefaultLimits, GoImport: server.GoImport{
+	mk := func(o server.Options) http.Handler {
+		s, err := server.New(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Handler()
+	}
+	on := mk(server.Options{Limits: server.DefaultLimits, GoImport: server.GoImport{
 		Module: "seitan.chat", Repo: "https://github.com/Scronkfinkle/seitan",
-	}}).Handler()
+	}})
 	for _, p := range []string{"/?go-get=1", "/cmd/seitan?go-get=1"} {
 		code, body := get(on, p)
 		if code != 200 || !strings.Contains(body, `<meta name="go-import" content="seitan.chat git https://github.com/Scronkfinkle/seitan">`) {
@@ -31,7 +38,7 @@ func TestGoGetVanityImport(t *testing.T) {
 		t.Errorf("plain / no longer redirects: %d", code)
 	}
 
-	off := server.New(server.Options{Limits: server.DefaultLimits}).Handler()
+	off := mk(server.Options{Limits: server.DefaultLimits})
 	if _, body := get(off, "/cmd/seitan?go-get=1"); strings.Contains(body, "go-import") {
 		t.Error("vanity import served while disabled")
 	}

@@ -111,6 +111,13 @@
             <input id="mcp-cmd" readonly spellcheck="false" value="claude mcp add seitan -- seitan mcp" />
             <button type="button" data-copy="mcp-cmd">copy</button>
           </div>
+          <p>Browser agents (claude.ai / ChatGPT): add this URL as a custom connector:</p>
+          <div class="copyline">
+            <input id="remote-mcp" readonly spellcheck="false" />
+            <button type="button" data-copy="remote-mcp">copy</button>
+          </div>
+          <p>When the agent asks you to sign in, paste this room's link (above) on the page that opens. The link stays in your browser.</p>
+          <p class="warning"><strong>Not end-to-end encrypted:</strong> while connected, the seitan.chat relay can read and write this room on the agent's behalf. Everyone in the room is told when it joins.</p>
         </details>
       </section>
 

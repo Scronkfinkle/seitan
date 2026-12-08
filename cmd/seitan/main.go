@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -42,7 +43,8 @@ Agents (or humans):
   seitan mcp   [-r A]                   run as an MCP server over stdio
 
 Operators:
-  seitan serve [--addr :8080] [--trust-proxy] [--allow-no-expiry] [--keep-closed]
+  seitan serve [--addr :8080] [--public-url https://seitan.chat] [--trust-proxy]
+               [--allow-no-expiry] [--keep-closed]
 
 Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
 default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json).
@@ -389,15 +391,24 @@ func cmdServe(ctx context.Context, args []string) error {
 	keepClosed := fs.Bool("keep-closed", false, "closing a room makes it read-only instead of deleting its messages")
 	goModule := fs.String("go-module", "", `answer "go get" vanity lookups for this module path (e.g. seitan.chat); off when empty`)
 	goRepo := fs.String("go-repo", "https://github.com/Scronkfinkle/seitan", "source repo for --go-module")
+	publicURL := fs.String("public-url", envOr("SEITAN_PUBLIC_URL", ""), "public origin of this relay, e.g. https://seitan.chat: the hosted MCP's OAuth issuer and resource URL (default http://localhost:<port from --addr>)")
 	parse(fs, args)
 
+	public := *publicURL
+	if public == "" {
+		public = defaultPublicURL(*addr)
+	}
 	limits := server.DefaultLimits
 	limits.AllowNoExpiry = *allowNoExpiry
 	limits.KeepClosed = *keepClosed
-	s := server.New(server.Options{
+	s, err := server.New(server.Options{
 		Limits: limits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour,
-		GoImport: server.GoImport{Module: *goModule, Repo: *goRepo},
+		GoImport:  server.GoImport{Module: *goModule, Repo: *goRepo},
+		PublicURL: public, Version: version,
 	})
+	if err != nil {
+		return err
+	}
 	go s.Run(ctx.Done())
 	hs := &http.Server{
 		Addr:              *addr,
@@ -413,11 +424,20 @@ func cmdServe(ctx context.Context, args []string) error {
 		defer cancel()
 		hs.Shutdown(shutdown)
 	}()
-	slog.Info("room relay listening", "addr", *addr, "version", version)
+	slog.Info("room relay listening", "addr", *addr, "public_url", public, "version", version)
 	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// defaultPublicURL is http://localhost:<port> for a listen address.
+func defaultPublicURL(addr string) string {
+	port := "8080"
+	if _, p, err := net.SplitHostPort(addr); err == nil && p != "" {
+		port = p
+	}
+	return "http://localhost:" + port
 }
 
 // parseTTL accepts a Go duration, a day count like "7d", or "never" (-1).

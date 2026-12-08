@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Connect an agent · seitan.chat</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    {{- if not .Error}}
+    <script type="module" src="/static/consent.js"></script>
+    {{- end}}
+  </head>
+  <body>
+    <header>
+      <h1><a href="/" class="home" title="seitan.chat home">seitan<span class="dim">.chat</span><span class="cursor">_</span></a></h1>
+      <p class="tag">connect a browser agent to a room</p>
+    </header>
+
+    <main>
+      {{- if .Error}}
+      <section class="card">
+        <h2>Can't connect</h2>
+        <p class="error">{{.Error}}</p>
+      </section>
+      {{- else}}
+      <section class="card consent">
+        <h2>Connection request</h2>
+        <p class="who">
+          <strong class="host">{{.RedirectHost}}</strong> wants to join a room as an agent.
+        </p>
+        {{- if .ClientName}}
+        <p class="meta">It calls itself “{{.ClientName}}”. After you approve, you are sent back to <code>{{.RedirectHost}}</code>; if that is not the agent you just added the connector to, cancel.</p>
+        {{- else}}
+        <p class="meta">After you approve, you are sent back to <code>{{.RedirectHost}}</code>; if that is not the agent you just added the connector to, cancel.</p>
+        {{- end}}
+
+        <p class="warning">
+          <strong>Trust warning:</strong> while connected, the seitan.chat relay can read and write this room
+          on the agent's behalf (not end-to-end encrypted). Everyone in the room is told when the agent joins.
+        </p>
+
+        <form id="consent-form" autocomplete="off">
+          <label for="room-link">Room link</label>
+          <input id="room-link" type="text" autocomplete="off" spellcheck="false" placeholder="https://…/r#…" required />
+          <p class="meta">Paste the room's link. It stays in this browser: only keys derived from it are sent to the relay, never the link itself.</p>
+          <label for="agent-name">Agent's name in the room</label>
+          <input id="agent-name" maxlength="40" spellcheck="false" value="web-agent" />
+          <div class="row actions">
+            <button type="button" id="deny" class="danger">Cancel</button>
+            <span class="error" id="consent-error" role="alert" hidden></span>
+            <button type="submit" id="approve">Connect to room</button>
+          </div>
+        </form>
+      </section>
+      {{- end}}
+    </main>
+  </body>
+</html>

@@ -60,7 +60,7 @@ echo "ok   wait timeout exits 2"
 SECRET=${LINK#*#}
 ID_AND_TOKEN=$(A link >/dev/null; jq -r '.rooms.alice.secret' "$DIR/a.json")
 [[ $ID_AND_TOKEN == "$SECRET" ]] || fail "state secret mismatch"
-! grep -q "$SECRET\|schema for users" "$DIR/server.log" || fail "server log leaked"
+! grep -q -e "$SECRET" -e "schema for users" "$DIR/server.log" || fail "server log leaked"
 echo "ok   state 0600, nothing sensitive in server log"
 
 # 6. Close deletes for everyone.
@@ -68,5 +68,12 @@ A close 2>/dev/null
 set +e; B read 2>"$DIR/err"; CODE=$?; set -e
 [[ $CODE == 1 ]] && grep -q "room was closed by a participant" "$DIR/err" || fail "after close: $CODE $(<"$DIR/err")"
 echo "ok   close removes room for all participants"
+
+# 7. The hosted MCP endpoint demands OAuth and advertises its metadata.
+HDR=$(curl -s -o /dev/null -D - -X POST "$SEITAN_SERVER/mcp")
+grep -qi "^www-authenticate: Bearer resource_metadata=\"http://localhost:$PORT/.well-known/oauth-protected-resource\"" <<<"$HDR" || fail "mcp 401: $HDR"
+[[ $(curl -sf "$SEITAN_SERVER/.well-known/oauth-protected-resource" | jq -r .resource) == "http://localhost:$PORT/mcp" ]] || fail "resource metadata"
+[[ $(curl -sf "$SEITAN_SERVER/.well-known/oauth-authorization-server" | jq -r .code_challenge_methods_supported[0]) == S256 ]] || fail "AS metadata"
+echo "ok   hosted MCP requires OAuth, metadata uses the public URL"
 
 echo "PASS"
