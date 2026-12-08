@@ -1,5 +1,5 @@
 import { api, deleteReplay, freeName, newSecret, newSenderId, openRoom, senderTag } from "./room.js";
-import { NOTICE_FROM, messageElement, relTime } from "./render.js";
+import { NOTICE_FROM, malformedElement, messageElement, relTime } from "./render.js";
 
 export { authorClass } from "./render.js";
 
@@ -144,11 +144,17 @@ async function enterRoom(secret) {
   $("close").addEventListener("click", async () => {
     if (closeProtected) return closer.open();
     if (!confirm("Close this room for everyone? Messages are deleted from the server immediately.")) return;
+    $("close").disabled = true;
     try {
       await client.close();
     } catch (err) {
       // Protected after all (we hadn't heard yet): ask for the password.
       if (err.status === 403) return ((closeProtected = true), closer.open());
+      // 410: already closed, so it's closed either way. Anything else
+      // (network, 404, 429, ...) means it may well still be open.
+      if (err.status !== 410) return setError(closeFailed(err));
+    } finally {
+      $("close").disabled = false;
     }
     gone("Room closed.");
   });
@@ -177,18 +183,28 @@ async function enterRoom(secret) {
         : `expires ${relTime(new Date(res.expires_at))}`;
       const others = new Set(); // names other senders used in this batch
       for (const m of res.messages) {
+        // Advance first: a message we can't read must not be fetched again.
         after = m.seq;
+        // Never throws: a bad message renders as a placeholder and the
+        // loop goes on with the next one.
         const env = await decrypt(room, m);
-        const tag = env.bad ? "" : await senderTag(env.sid);
-        render(m, env, sid, tag);
-        if (!env.bad && env.sid !== sid) others.add(String(env.from ?? ""));
-        // Undecryptable messages are left out of replays.
+        let tag = "";
+        try {
+          tag = env.bad ? "" : await senderTag(env.sid);
+          if (env.malformed) renderMalformed(m);
+          else render(m, env, sid, tag);
+        } catch {
+          env.bad = env.malformed = true;
+          renderMalformed(m);
+        }
+        if (!env.bad && env.sid !== sid) others.add(env.from);
+        // Unreadable messages are left out of replays.
         if (!env.bad) {
           history.push({
             seq: m.seq,
-            from: String(env.from ?? ""),
-            body: String(env.body ?? ""),
-            at: new Date(env.at || m.received_at).toISOString(),
+            from: env.from,
+            body: env.body,
+            at: env.at ?? new Date().toISOString(),
             notice: env.from === NOTICE_FROM,
             ...(tag ? { tag } : {}),
           });
@@ -220,6 +236,15 @@ async function enterRoom(secret) {
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
+}
+
+// closeFailed explains a close request that didn't go through (only a 204,
+// or a 410 for an already-closed room, means the room is closed).
+function closeFailed(err) {
+  if (err.status === 404) return "Couldn't close the room: the relay didn't find it (it may have expired, or the link is wrong).";
+  if (err.status === 429) return "Couldn't close the room: too many attempts. Wait a few minutes and try again.";
+  if (err.status) return `Couldn't close the room: ${err.message}. It's still open.`;
+  return `Couldn't close the room (${err.message}): it may still be open. Check your connection and try again.`;
 }
 
 // closePanel drives the inline close-password prompt (#close-confirm) for
@@ -254,12 +279,12 @@ function closePanel(client, onClosed) {
       close();
       onClosed();
     } catch (err) {
-      if (err.status === 410 || err.status === 404) {
+      if (err.status === 410) {
         close();
         onClosed();
         return;
       }
-      showError(err.status === 403 ? "Wrong close password." : err.message);
+      showError(err.status === 403 ? "Wrong close password." : closeFailed(err));
       input.select();
     } finally {
       go.disabled = false;
@@ -474,12 +499,44 @@ function replayPanel(client, roomId, history) {
   }
 }
 
-async function decrypt(room, m) {
-  try {
-    return await room.open(m.ciphertext);
-  } catch {
-    return { from: "?", body: "[could not decrypt this message]", at: m.received_at, bad: true };
+// isoTime returns the first of `times` that is a valid date, as an ISO
+// string, or null.
+function isoTime(...times) {
+  for (const t of times) {
+    if (typeof t !== "string" || !t) continue;
+    const d = new Date(t);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
   }
+  return null;
+}
+
+// decrypt opens and checks one message; it never throws. The result is an
+// envelope with string from/body/sid and a valid (or null) ISO `at` (the
+// relay's received_at if the sender's is missing or invalid), or a
+// placeholder with bad: true (malformed: true if it decrypted but isn't a
+// valid envelope).
+async function decrypt(room, m) {
+  const received = isoTime(m?.received_at);
+  const malformed = { from: "?", body: "[malformed message]", at: received, bad: true, malformed: true };
+  let env;
+  try {
+    env = await room.open(m.ciphertext);
+  } catch (err) {
+    // WebCrypto reports a failed authentication check as OperationError;
+    // anything else (bad base64, bad JSON, a rejected envelope) is malformed.
+    if (err?.name === "OperationError") return { from: "?", body: "[could not decrypt this message]", at: received, bad: true };
+    return malformed;
+  }
+  // room.open may already be strict; check what rendering relies on anyway.
+  if (!env || typeof env !== "object" || Array.isArray(env)) return malformed;
+  const { sid = "", from, body, at } = env;
+  if (typeof from !== "string" || typeof body !== "string" || typeof sid !== "string") return malformed;
+  return { sid, from, body, at: isoTime(at, m.received_at) };
+}
+
+function renderMalformed(m) {
+  $("empty").hidden = true;
+  $("log").append(malformedElement(m?.seq, isoTime(m?.received_at)));
 }
 
 function render(m, env, mySid, tag) {

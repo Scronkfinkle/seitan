@@ -14,6 +14,8 @@
 //   { type: "table", align: ("left"|"center"|"right"|null)[],
 //     head: Inline[][], rows: Inline[][][] }   every row has align.length cells
 //   { type: "hr" }
+//   { type: "note", text }   a remark from the renderer itself (not message
+//     content), e.g. that a table was too big and the rest follows as text
 // Inline nodes:
 //   { type: "text", text } | { type: "code", text } | { type: "br" }
 //   { type: "strong", children } | { type: "em", children }
@@ -21,12 +23,17 @@
 //   { type: "link", href, children }   (also bare and <angle> http(s) autolinks)
 //
 // The parser is meant to stay roughly linear: delimiter searches are cached
-// (see Finder), and nesting depth is capped.
+// (see Finder), code spans use a one-pass index of backtick runs, and nesting
+// depth is capped. Output size is bounded too: tables get a cell budget per
+// table and per message (each cell becomes DOM nodes, and padding short rows
+// would otherwise let "|\n" lines turn into 64 cells each).
 
 const MAX_BLOCK_DEPTH = 8;
 const MAX_INLINE_DEPTH = 6;
 const MAX_TABLE_COLS = 64;
 const MAX_TABLE_ROWS = 500;
+export const MAX_TABLE_CELLS = 2_500; // per table, header included
+export const MAX_MESSAGE_CELLS = 5_000; // all tables in one message
 const MAX_AUTOLINK = 2048;
 
 /** Returns the URL string if `raw` is an absolute http(s) URL, else null. */
@@ -42,7 +49,7 @@ export function safeHref(raw) {
 
 export function parse(text) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
-  return parseBlocks(lines, 0);
+  return parseBlocks(lines, 0, { cells: MAX_MESSAGE_CELLS });
 }
 
 // ---------------------------------------------------------------- blocks
@@ -119,6 +126,32 @@ function tableStart(lines, i) {
   return { head: h, align };
 }
 
+// Code blocks holding table text that went over the cell budget, so that
+// adjacent over-budget tables share one block (and one note).
+const overflow = new WeakSet();
+function overflowBlock(text) {
+  const b = { type: "code", lang: "", text };
+  overflow.add(b);
+  return b;
+}
+
+// tableRow returns the cells of lines[i] if it continues a table body (has a
+// pipe; not blank, another block, or a new table), else null. Over-wide rows
+// are split in full here and cut to the header's width by the caller.
+function tableRow(lines, i) {
+  const l = lines[i];
+  if (isBlank(l) || (interrupts(l) && !l.trimStart().startsWith("|")) || tableStart(lines, i)) return null;
+  return splitRow(l, Infinity);
+}
+
+// tableEnd returns the index just past the table body rows starting at
+// lines[i], taking at most max rows.
+function tableEnd(lines, i, max) {
+  let j = i;
+  while (j < lines.length && j - i < max && tableRow(lines, j)) j++;
+  return j;
+}
+
 // Does this line start a non-paragraph block (so it ends a paragraph)?
 function interrupts(line) {
   if (FENCE.test(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line)) return true;
@@ -126,7 +159,9 @@ function interrupts(line) {
   return !!lm && lm.rest.trim() !== "" && (!lm.ordered || lm.start === 1);
 }
 
-function parseBlocks(lines, depth) {
+// budget.cells: table cells this message may still produce (shared by nested
+// blocks).
+function parseBlocks(lines, depth, budget) {
   const out = [];
   if (depth >= MAX_BLOCK_DEPTH) {
     // Too deep: show the rest as plain text rather than recursing further.
@@ -185,7 +220,7 @@ function parseBlocks(lines, depth) {
         inner.push(lines[i].replace(QUOTE, ""));
         i++;
       }
-      out.push({ type: "quote", children: parseBlocks(inner, depth + 1) });
+      out.push({ type: "quote", children: parseBlocks(inner, depth + 1, budget) });
       continue;
     }
 
@@ -197,20 +232,45 @@ function parseBlocks(lines, depth) {
         while (row.length < n) row.push("");
         return row.map((c) => parseInline(c));
       };
+      // Every row costs n cells (short rows are padded), header included.
+      let room = Math.min(MAX_TABLE_CELLS, budget.cells);
+      if (room < n) {
+        // No cells left for this message: show the whole table as text,
+        // in the same block as the overflow just before it, if any.
+        const end = tableEnd(lines, i + 2, MAX_TABLE_ROWS);
+        const text = lines.slice(i, end).join("\n");
+        const last = out.at(-1);
+        if (overflow.has(last)) last.text += `\n${text}`;
+        else {
+          out.push({ type: "note", text: "Too many table cells in this message: the rest of its tables are shown as plain text." });
+          out.push(overflowBlock(text));
+        }
+        i = end;
+        continue;
+      }
       const table = { type: "table", align: t.align, head: fit(t.head), rows: [] };
+      room -= n;
       i += 2;
       // Body rows: lines with a pipe, up to a blank line or another block.
-      while (i < lines.length && table.rows.length < MAX_TABLE_ROWS) {
-        const l = lines[i];
-        if (isBlank(l) || (interrupts(l) && !l.trimStart().startsWith("|")) || tableStart(lines, i)) break;
-        // Over-wide rows are cut to the header's width without splitting
-        // further than needed.
-        const cells = splitRow(l, Infinity);
+      while (i < lines.length && table.rows.length < MAX_TABLE_ROWS && room >= n) {
+        const cells = tableRow(lines, i);
         if (!cells) break;
         table.rows.push(fit(cells));
+        room -= n;
         i++;
       }
+      budget.cells -= n * (table.rows.length + 1);
       out.push(table);
+      if (room < n && table.rows.length < MAX_TABLE_ROWS) {
+        // Out of cells: the rest of this table's rows follow as plain text.
+        const end = tableEnd(lines, i, MAX_TABLE_ROWS - table.rows.length);
+        if (end > i) {
+          const k = end - i;
+          out.push({ type: "note", text: `Table too large to show in full: the remaining ${k} row${k === 1 ? " is" : "s are"} below as plain text.` });
+          out.push(overflowBlock(lines.slice(i, end).join("\n")));
+          i = end;
+        }
+      }
       continue;
     }
 
@@ -250,7 +310,7 @@ function parseBlocks(lines, depth) {
           }
           break;
         }
-        list.items.push(parseBlocks(item, depth + 1));
+        list.items.push(parseBlocks(item, depth + 1, budget));
         // Allow blank lines between sibling items.
         let k = i;
         while (k < lines.length && isBlank(lines[k])) k++;
@@ -302,6 +362,32 @@ class Finder {
   }
 }
 
+// TickRuns indexes every maximal run of backticks in s in one pass, grouped
+// by run length. next(n, from) returns the start of the first run of exactly
+// n backticks at or after `from`, or -1. Callers ask with non-decreasing
+// `from`, so each length's cursor only moves forward: linear overall, where
+// searching the string once per distinct run length was ~O(n^1.5).
+class TickRuns {
+  constructor(s) {
+    this.runs = new Map(); // length -> { starts: number[], k: cursor }
+    for (let p = s.indexOf("`"); p !== -1; ) {
+      let q = p + 1;
+      while (s[q] === "`") q++;
+      const len = q - p;
+      let r = this.runs.get(len);
+      if (!r) this.runs.set(len, (r = { starts: [], k: 0 }));
+      r.starts.push(p);
+      p = s.indexOf("`", q);
+    }
+  }
+  next(n, from) {
+    const r = this.runs.get(n);
+    if (!r) return -1;
+    while (r.k < r.starts.length && r.starts[r.k] < from) r.k++;
+    return r.k < r.starts.length ? r.starts[r.k] : -1;
+  }
+}
+
 export function parseInline(s, depth = 0, inLink = false) {
   const out = [];
   let buf = "";
@@ -317,6 +403,7 @@ export function parseInline(s, depth = 0, inLink = false) {
     return out;
   }
   const f = new Finder(s);
+  let ticks = null; // TickRuns, built on the first backtick
   let i = 0;
   while (i < s.length) {
     const c = s[i];
@@ -338,7 +425,9 @@ export function parseInline(s, depth = 0, inLink = false) {
       let n = 1;
       while (s[i + n] === "`") n++;
       const tick = "`".repeat(n);
-      const close = f.find(`code${n}`, i + n, tick, (p) => s[p - 1] !== "`" && s[p + n] !== "`");
+      // The closer is the next maximal run of exactly n backticks.
+      ticks ??= new TickRuns(s);
+      const close = ticks.next(n, i + n);
       if (close !== -1) {
         flush();
         let code = s.slice(i + n, close).replace(/\n/g, " ");
