@@ -9,18 +9,25 @@
 //   { type: "heading", level: 1..3, children: Inline[] }
 //   { type: "code", lang: string, text: string }
 //   { type: "quote", children: Block[] }
-//   { type: "list", ordered: bool, start: number, items: Block[][] }
+//   { type: "list", ordered: bool, start: number, items: Block[][],
+//     tasks: (null | bool)[] }   tasks[k]: null, or whether item k is checked
+//   { type: "table", align: ("left"|"center"|"right"|null)[],
+//     head: Inline[][], rows: Inline[][][] }   every row has align.length cells
 //   { type: "hr" }
 // Inline nodes:
 //   { type: "text", text } | { type: "code", text } | { type: "br" }
 //   { type: "strong", children } | { type: "em", children }
-//   { type: "link", href, children }
+//   { type: "del", children }
+//   { type: "link", href, children }   (also bare and <angle> http(s) autolinks)
 //
 // The parser is meant to stay roughly linear: delimiter searches are cached
 // (see Finder), and nesting depth is capped.
 
 const MAX_BLOCK_DEPTH = 8;
 const MAX_INLINE_DEPTH = 6;
+const MAX_TABLE_COLS = 64;
+const MAX_TABLE_ROWS = 500;
+const MAX_AUTOLINK = 2048;
 
 /** Returns the URL string if `raw` is an absolute http(s) URL, else null. */
 export function safeHref(raw) {
@@ -56,6 +63,60 @@ function listMarker(line) {
   m = ORDERED.exec(line);
   if (m) return { ordered: true, kind: m[3], start: Number(m[2]), width: m[0].length, rest: line.slice(m[0].length) };
   return null;
+}
+
+// ---------------------------------------------------------------- tables
+
+// splitRow splits a table row on unescaped pipes, dropping one optional
+// leading and trailing pipe. "\|" becomes a literal "|" in the cell (also
+// inside code spans, as in GFM). Returns null if the line has no unescaped
+// pipe at all, or more than `max` cells.
+function splitRow(line, max = MAX_TABLE_COLS) {
+  const s = line.trim();
+  const cells = [];
+  let cur = "";
+  let pipes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\" && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (c === "|") {
+      pipes++;
+      if (i > 0) {
+        cells.push(cur.trim());
+        if (cells.length > max) return null;
+      }
+      cur = "";
+    } else {
+      cur += c;
+    }
+  }
+  if (!pipes) return null;
+  // A trailing pipe closes the last cell; otherwise the rest is a cell.
+  if (cur.trim() !== "" || s.at(-1) !== "|" || s.at(-2) === "\\") cells.push(cur.trim());
+  return cells.length > max ? null : cells;
+}
+
+const DELIM_CELL = /^:?-+:?$/;
+
+// tableStart returns the header cells and column alignments if lines[i] and
+// lines[i+1] are a GFM table header and delimiter row, else null.
+function tableStart(lines, i) {
+  const head = lines[i];
+  const delim = lines[i + 1];
+  if (delim === undefined || !head.includes("|") || !delim.includes("-")) return null;
+  if (indentOf(head) > 3 || indentOf(delim) > 3) return null;
+  const d = splitRow(delim);
+  if (!d || !d.every((c) => DELIM_CELL.test(c))) return null;
+  const h = splitRow(head);
+  if (!h || h.length !== d.length) return null;
+  const align = d.map((c) => {
+    const l = c[0] === ":";
+    const r = c.at(-1) === ":";
+    return l && r ? "center" : r ? "right" : l ? "left" : null;
+  });
+  return { head: h, align };
 }
 
 // Does this line start a non-paragraph block (so it ends a paragraph)?
@@ -128,13 +189,41 @@ function parseBlocks(lines, depth) {
       continue;
     }
 
+    const t = tableStart(lines, i);
+    if (t) {
+      const n = t.align.length;
+      const fit = (cells) => {
+        const row = cells.slice(0, n);
+        while (row.length < n) row.push("");
+        return row.map((c) => parseInline(c));
+      };
+      const table = { type: "table", align: t.align, head: fit(t.head), rows: [] };
+      i += 2;
+      // Body rows: lines with a pipe, up to a blank line or another block.
+      while (i < lines.length && table.rows.length < MAX_TABLE_ROWS) {
+        const l = lines[i];
+        if (isBlank(l) || (interrupts(l) && !l.trimStart().startsWith("|")) || tableStart(lines, i)) break;
+        // Over-wide rows are cut to the header's width without splitting
+        // further than needed.
+        const cells = splitRow(l, Infinity);
+        if (!cells) break;
+        table.rows.push(fit(cells));
+        i++;
+      }
+      out.push(table);
+      continue;
+    }
+
     const lm = listMarker(line);
     if (lm) {
-      const list = { type: "list", ordered: lm.ordered, start: lm.start, items: [] };
+      const list = { type: "list", ordered: lm.ordered, start: lm.start, items: [], tasks: [] };
       while (i < lines.length) {
         const cur = listMarker(lines[i]);
         if (!cur || cur.ordered !== lm.ordered || cur.kind !== lm.kind) break;
-        const item = [cur.rest];
+        // GFM task list item: "- [ ] todo" / "- [x] done".
+        const task = /^\[([ xX])\](?:[ \t]+|$)/.exec(cur.rest);
+        list.tasks.push(task ? task[1] !== " " : null);
+        const item = [task ? cur.rest.slice(task[0].length) : cur.rest];
         i++;
         // Continuation: indented lines, and blank lines followed by indented lines.
         while (i < lines.length) {
@@ -175,7 +264,7 @@ function parseBlocks(lines, depth) {
     // Paragraph: consecutive lines until a blank line or another block.
     const para = [line.trim()];
     i++;
-    while (i < lines.length && !isBlank(lines[i]) && !interrupts(lines[i])) {
+    while (i < lines.length && !isBlank(lines[i]) && !interrupts(lines[i]) && !tableStart(lines, i)) {
       para.push(lines[i].trim());
       i++;
     }
@@ -289,6 +378,42 @@ export function parseInline(s, depth = 0, inLink = false) {
       continue;
     }
 
+    // ~~strikethrough~~: exactly two tildes. A single "~" (as in "~5 min")
+    // and runs of three or more stay literal.
+    if (c === "~") {
+      let n = 1;
+      while (s[i + n] === "~") n++;
+      if (n === 2 && !isSpace(s[i + 2])) {
+        const close = f.find("del", i + 3, "~~", (p) => !isSpace(s[p - 1]) && s[p - 1] !== "~" && s[p + 2] !== "~");
+        if (close !== -1) {
+          flush();
+          out.push({ type: "del", children: parseInline(s.slice(i + 2, close), depth + 1, inLink) });
+          i = close + 2;
+          continue;
+        }
+      }
+      buf += "~".repeat(n);
+      i += n;
+      continue;
+    }
+
+    // Autolinks: <https://...>, and bare http(s):// URLs at the start of a
+    // line, after whitespace, or after "*_~(" or a quote (as in GFM; but not
+    // the "(" of a "[label](" that didn't make a link).
+    if (!inLink && (c === "<" || (c === "h" && AUTOLINK_AFTER.test(s[i - 1] ?? " ") && s.slice(i - 2, i) !== "]("))) {
+      const auto = matchAutolink(s, i);
+      if (auto) {
+        if (auto.href) {
+          flush();
+          out.push({ type: "link", href: auto.href, children: [{ type: "text", text: auto.text }] });
+        } else {
+          buf += s.slice(i, auto.end); // not a valid URL: skip past it as text
+        }
+        i = auto.end;
+        continue;
+      }
+    }
+
     if (c === "[" && !inLink) {
       const link = matchLink(s, i, f);
       if (link) {
@@ -309,6 +434,46 @@ export function parseInline(s, depth = 0, inLink = false) {
   }
   flush();
   return out;
+}
+
+const URL_START = /^https?:\/\//i;
+const AUTOLINK_AFTER = /[\s*_~("']/;
+
+// matchAutolink recognises "<http(s)://...>" or a bare "http(s)://..." at
+// s[i]. A bare URL ends at whitespace or "<", minus trailing punctuation and
+// any ")" without a matching "(" (so "(see https://x.y)" works). href is
+// null if the URL doesn't pass safeHref; the caller then shows the text as
+// typed. Scanning is capped at MAX_AUTOLINK chars.
+function matchAutolink(s, i) {
+  if (s[i] === "<") {
+    if (!URL_START.test(s.slice(i + 1, i + 9))) return null;
+    let j = i + 1;
+    const lim = Math.min(s.length, i + 1 + MAX_AUTOLINK);
+    while (j < lim && s[j] !== ">" && s[j] !== "<" && !isSpace(s[j])) j++;
+    if (s[j] !== ">") return null;
+    const text = s.slice(i + 1, j);
+    return { href: safeHref(text), text, end: j + 1 };
+  }
+  if (!URL_START.test(s.slice(i, i + 8))) return null;
+  let j = i;
+  let open = 0;
+  let close = 0;
+  const lim = Math.min(s.length, i + MAX_AUTOLINK);
+  for (; j < lim && s[j] !== "<" && !isSpace(s[j]); j++) {
+    if (s[j] === "(") open++;
+    else if (s[j] === ")") close++;
+  }
+  // Trim trailing punctuation and unbalanced closing parens.
+  for (;;) {
+    const last = s[j - 1];
+    if (".,:;!?'\"*_~".includes(last)) j--;
+    else if (last === ")" && close > open) {
+      j--;
+      close--;
+    } else break;
+  }
+  const text = s.slice(i, j);
+  return { href: /^https?:\/\/[^/?#]/i.test(text) ? safeHref(text) : null, text, end: j };
 }
 
 // [label](url) starting at s[i] === "[". No nested brackets in the label and

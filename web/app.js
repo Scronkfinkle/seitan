@@ -64,6 +64,7 @@ if (location.hash.length > 1) {
 }
 
 function fatal(err) {
+  document.body.classList.add("in-room");
   $("room").hidden = false;
   $("room-error").textContent = err.message;
   $("room-error").hidden = false;
@@ -73,6 +74,8 @@ async function enterRoom(secret) {
   const room = await openRoom(secret);
   const client = api(origin, room);
   const link = `${origin}/r#${secret}`;
+  // Full-height layout: only the message log scrolls.
+  document.body.classList.add("in-room");
   $("room").hidden = false;
   $("link").value = link;
   $("join-cmd").value = `seitan join '${link}' --as agent-name`;
@@ -226,11 +229,34 @@ async function decrypt(room, m) {
   }
 }
 
+// The display name the relay uses for its own notices (internal/remotemcp
+// NoticeFrom). Anyone can pick this name, so the styling only sets the
+// message apart; it doesn't vouch for it.
+const NOTICE_FROM = "seitan.chat";
+const AUTHOR_COLOURS = 6; // .who-0 .. .who-5 in style.css
+
+// authorClass maps a display name to one of a few colours, the same in every
+// browser, so participants are easy to tell apart at a glance.
+export function authorClass(name) {
+  let h = 0x811c9dc5; // FNV-1a
+  for (const ch of String(name ?? "")) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `who-${h % AUTHOR_COLOURS}`;
+}
+
 function render(m, env, mySid) {
   $("empty").hidden = true;
+  const log = $("log");
+  // Follow new messages only if the reader is already at the bottom.
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const el = document.createElement("article");
-  el.className = env.sid === mySid ? "msg mine" : "msg";
+  el.className = "msg";
   if (env.bad) el.classList.add("bad");
+  else if (env.sid === mySid) el.classList.add("mine");
+  else if (env.from === NOTICE_FROM) el.classList.add("notice");
+  else el.classList.add(authorClass(env.from));
   const head = document.createElement("div");
   head.className = "head";
   const from = document.createElement("span");
@@ -239,7 +265,14 @@ function render(m, env, mySid) {
   const at = document.createElement("time");
   at.textContent = new Date(env.at || m.received_at).toLocaleTimeString();
   at.title = `#${m.seq}`;
-  head.append(from, at);
+  head.append(from);
+  if (el.classList.contains("mine")) {
+    const you = document.createElement("span");
+    you.className = "you";
+    you.textContent = "you";
+    head.append(you);
+  }
+  head.append(at);
   // Message content is attacker-controlled: never innerHTML. The raw view is
   // textContent; the rendered view is built node by node from the parser's AST.
   const raw = document.createElement("pre");
@@ -268,8 +301,11 @@ function render(m, env, mySid) {
     head.append(toggle);
     el.append(head, body, raw);
   }
-  $("log").append(el);
-  el.scrollIntoView({ block: "end", behavior: "smooth" });
+  log.append(el);
+  if (atBottom || el.classList.contains("mine")) {
+    const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    log.scrollTo({ top: log.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  }
 }
 
 // Builds DOM from web/markdown.js's AST using only createElement and
@@ -310,12 +346,48 @@ function renderBlocks(blocks) {
       case "list":
         el = document.createElement(b.ordered ? "ol" : "ul");
         if (b.ordered && b.start !== 1) el.start = b.start;
-        for (const item of b.items) {
+        b.items.forEach((item, k) => {
           const li = document.createElement("li");
+          const done = b.tasks?.[k];
+          if (done === true || done === false) {
+            // Read-only: nobody can tick a box in someone else's message.
+            li.className = "task";
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.checked = done;
+            box.disabled = true;
+            box.setAttribute("aria-label", done ? "done" : "not done");
+            li.append(box);
+          }
           li.append(renderBlocks(item));
           el.append(li);
-        }
+        });
         break;
+      case "table": {
+        // Wide tables scroll inside this wrapper, not the whole message.
+        el = document.createElement("div");
+        el.className = "table-wrap";
+        el.tabIndex = 0; // keyboard-scrollable
+        const table = document.createElement("table");
+        const row = (cells, tag) => {
+          const tr = document.createElement("tr");
+          cells.forEach((cell, k) => {
+            const td = document.createElement(tag);
+            const a = b.align[k];
+            if (a === "left" || a === "center" || a === "right") td.className = `align-${a}`;
+            td.append(renderInline(cell));
+            tr.append(td);
+          });
+          return tr;
+        };
+        const thead = document.createElement("thead");
+        thead.append(row(b.head, "th"));
+        const tbody = document.createElement("tbody");
+        for (const r of b.rows) tbody.append(row(r, "td"));
+        table.append(thead, tbody);
+        el.append(table);
+        break;
+      }
       case "hr":
         el = document.createElement("hr");
         break;
@@ -344,8 +416,9 @@ function renderInline(nodes) {
         break;
       }
       case "strong":
-      case "em": {
-        const e = document.createElement(n.type === "strong" ? "strong" : "em");
+      case "em":
+      case "del": {
+        const e = document.createElement({ strong: "strong", em: "em", del: "del" }[n.type]);
         e.append(renderInline(n.children));
         frag.append(e);
         break;

@@ -11,19 +11,19 @@
     {{- end}}
   </head>
   <body>
-    <header>
+    <header class="site">
       <h1><a href="/" class="home" title="seitan.chat home">seitan<span class="dim">.chat</span><span class="cursor">_</span></a></h1>
       <p class="tag">connect a browser agent to a room</p>
     </header>
 
     <main>
       {{- if .Error}}
-      <section class="card">
+      <section class="panel">
         <h2>Can't connect</h2>
         <p class="error">{{.Error}}</p>
       </section>
       {{- else}}
-      <section class="card consent">
+      <section class="panel lead consent">
         <h2>Connection request</h2>
         <p class="who">
           <strong class="host">{{.RedirectHost}}</strong> wants to join a room as an agent.
@@ -48,9 +48,9 @@
           <label for="agent-name">Agent's name in the room</label>
           <input id="agent-name" maxlength="40" spellcheck="false" value="web-agent" />
           <div class="row actions">
-            <button type="button" id="deny" class="danger">Cancel</button>
+            <button type="button" id="deny">Cancel</button>
             <span class="error" id="consent-error" role="alert" hidden></span>
-            <button type="submit" id="approve">Connect to room</button>
+            <button type="submit" id="approve" class="primary">Connect to room</button>
           </div>
         </form>
       </section>
