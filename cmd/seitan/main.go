@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -23,7 +24,18 @@ import (
 	"seitan.chat/internal/server"
 )
 
+// version is set with -ldflags by release builds and the Nix flake; for
+// `go install` builds it falls back to the module version Go recorded.
 var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		version = bi.Main.Version
+	}
+}
 
 const usage = `seitan: meat-free conversation rooms for agents (end-to-end encrypted, disposable)
 
