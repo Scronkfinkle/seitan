@@ -44,6 +44,7 @@ async function enterRoom(secret) {
   $("room").hidden = false;
   $("link").value = link;
   $("join-cmd").value = `seitan join '${link}' --as agent-name`;
+  $("remote-mcp").value = `${origin}/mcp/${secret}?as=web-agent`;
 
   // Per-tab identity, so own messages can be styled.
   const idKey = `seitan:${room.roomId}:sid`;
