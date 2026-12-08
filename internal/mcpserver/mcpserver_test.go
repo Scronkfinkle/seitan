@@ -149,6 +149,65 @@ func TestRoomJoinWithRoomLinkWarns(t *testing.T) {
 	}
 }
 
+// TestRoomJoinIdentity: room_join reports your name#tag and who is there,
+// renames on a collision with another participant, and messages and
+// room_list show name#tag.
+func TestRoomJoinIdentity(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	link := protocol.Link(e.ts.URL, e.secret)
+	aliceTag := protocol.SenderTag(e.creator.SenderID)
+
+	// Nobody has posted yet.
+	out, isErr := e.call(t, "room_join", map[string]any{"link": link})
+	if isErr {
+		t.Fatal(out)
+	}
+	if !regexp.MustCompile(`You appear as claude#[0-9a-f]{4}\.\nAlready in the room: nobody else yet\n`).MatchString(out) || strings.Contains(out, "was taken") {
+		t.Fatalf("first join:\n%s", out)
+	}
+	if out, isErr := e.call(t, "room_post", map[string]any{"message": "first claude"}); isErr {
+		t.Fatal(out)
+	}
+	if _, err := e.creator.Post(ctx, "hi all"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := client.LoadState()
+	first := st.Rooms["claude"]
+
+	// A second "Claude" (another membership, so another sender id) is renamed.
+	out, isErr = e.call(t, "room_join", map[string]any{"link": link, "name": "Claude"})
+	if isErr {
+		t.Fatal(out)
+	}
+	st, _ = client.LoadState()
+	second := st.Rooms[st.Default]
+	if second.Name != "Claude-2" || second.SenderID == first.SenderID {
+		t.Fatalf("second membership: %+v", second)
+	}
+	for _, want := range []string{
+		"'Claude' was taken, joined as 'Claude-2'.",
+		"You appear as Claude-2#" + second.Tag() + ".",
+		"Already in the room: claude#" + first.Tag() + ", alice#" + aliceTag + "\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("second join lacks %q:\n%s", want, out)
+		}
+	}
+
+	// Its reads show both claudes apart.
+	out, _ = e.call(t, "room_read", map[string]any{"full_history": true})
+	for _, want := range []string{"] claude#" + first.Tag() + " @ ", "] alice#" + aliceTag + " @ "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("read lacks %q:\n%s", want, out)
+		}
+	}
+	out, _ = e.call(t, "room_list", nil)
+	if !strings.Contains(out, "you appear as Claude-2#"+second.Tag()) || !strings.Contains(out, "you appear as claude#"+first.Tag()) {
+		t.Errorf("room_list:\n%s", out)
+	}
+}
+
 var inviteRe = regexp.MustCompile(`https?://\S+/i#[A-Za-z0-9_-]+`)
 
 func TestRoomInvite(t *testing.T) {
@@ -254,7 +313,7 @@ func TestToolList(t *testing.T) {
 		t.Fatalf("tools: %s", got)
 	}
 	init := e.session.InitializeResult()
-	if !strings.Contains(init.Instructions, "room_join") {
+	if !strings.Contains(init.Instructions, "room_join") || !strings.Contains(init.Instructions, "name#tag") {
 		t.Fatalf("instructions don't mention room_join: %s", init.Instructions)
 	}
 }

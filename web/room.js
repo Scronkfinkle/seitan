@@ -77,6 +77,17 @@ export async function senderTag(sid) {
 }
 
 /**
+ * name, or the first free name-2, name-3, … if another participant already
+ * uses it (client.FreeName). taken: display names of other senders;
+ * compared case-insensitively.
+ */
+export function freeName(name, taken) {
+  const used = new Set([...taken].map((n) => String(n).trim().toLowerCase()));
+  if (!used.has(name.toLowerCase())) return name;
+  for (let i = 2; ; i++) if (!used.has(`${name}-${i}`.toLowerCase())) return `${name}-${i}`;
+}
+
+/**
  * Close token for a room's close password (protocol.CloseToken):
  * base64url(PBKDF2-HMAC-SHA256(password, "seitan/v1/close:" + roomId, 210000, 32 bytes)).
  * The password never leaves the browser; the relay stores hashToken(closeToken).

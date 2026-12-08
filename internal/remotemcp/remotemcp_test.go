@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -284,7 +285,7 @@ func (f *fixture) post(sec protocol.Secret, from, body string) {
 func notices(envs []protocol.Envelope, name string) int {
 	n := 0
 	for _, e := range envs {
-		if e.From == remotemcp.NoticeFrom && strings.Contains(e.Body, name+" is a browser agent") {
+		if e.From == remotemcp.NoticeFrom && regexp.MustCompile(regexp.QuoteMeta(name)+`#[0-9a-f]{4} is a browser agent`).MatchString(e.Body) {
 			n++
 		}
 	}
@@ -622,6 +623,41 @@ func TestTokenRejections(t *testing.T) {
 	f.checkNoSecrets(f.secret)
 }
 
+// TestNameCollision: a consent name already used by another participant is
+// suffixed, room_info says so and lists who is there, and messages show
+// name#tag.
+func TestNameCollision(t *testing.T) {
+	f := newFixture(t, remotemcp.Options{})
+	f.post(f.secret, "claude", "first claude here")
+	cs := f.connect(f.token(f.secret, "Claude"))
+	info := call(t, cs, "room_info", nil)
+	for _, re := range []string{
+		`'Claude' was taken, joined as 'Claude-2'`,
+		`You post as: "Claude-2"`,
+		`You appear as Claude-2#[0-9a-f]{4}\.`,
+		`Already in the room: claude#[0-9a-f]{4}\n`,
+	} {
+		if !regexp.MustCompile(re).MatchString(info) {
+			t.Errorf("room_info lacks %s:\n%s", re, info)
+		}
+	}
+	out := call(t, cs, "room_read", nil)
+	if !regexp.MustCompile(`--- \[room #1\] claude#[0-9a-f]{4} @ \d\d:\d\d:\d\d ---\nfirst claude here`).MatchString(out) {
+		t.Errorf("room_read header:\n%s", out)
+	}
+	call(t, cs, "room_post", map[string]any{"message": "second claude here"})
+	envs := f.history(f.secret)
+	if last := envs[len(envs)-1]; last.From != "Claude-2" || notices(envs, "Claude-2") != 1 {
+		t.Fatalf("history: %+v", envs)
+	}
+	// A fresh name is kept as is, and nobody is reported as renamed.
+	cs2 := f.connect(f.token(f.secret, "gpt"))
+	info = call(t, cs2, "room_info", nil)
+	if strings.Contains(info, "was taken") || !regexp.MustCompile(`Already in the room: claude#[0-9a-f]{4}, Claude-2#[0-9a-f]{4}`).MatchString(info) {
+		t.Errorf("room_info:\n%s", info)
+	}
+}
+
 func TestToolsPerGrant(t *testing.T) {
 	f := newFixture(t, remotemcp.Options{})
 	tok := f.token(f.secret, "gpt")
@@ -669,7 +705,7 @@ func TestToolsPerGrant(t *testing.T) {
 
 	// room_wait: own posts don't wake it; a close during the wait surfaces
 	// as "room was closed by a participant"; then the token is dead.
-	if out := call(t, cs, "room_read", nil); !strings.Contains(out, "other is a browser agent") {
+	if out := call(t, cs, "room_read", nil); !strings.Contains(out, "other#") || !strings.Contains(out, "is a browser agent") {
 		t.Fatalf("catch-up read: %q", out)
 	}
 	errc := make(chan error, 1)

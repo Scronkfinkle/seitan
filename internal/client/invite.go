@@ -88,6 +88,17 @@ type Joined struct {
 	ExpiresAt time.Time
 	// ViaInvite is false when a permanent room link was used.
 	ViaInvite bool
+	// RenamedFrom is the requested display name when another participant
+	// already used it and Membership.Name is a suffixed variant instead.
+	RenamedFrom string
+	// Others are the other participants seen in the room's history, as
+	// name#tag (relay notices excluded).
+	Others []string
+}
+
+// Presence describes who we are and who else is in the room (see Presence).
+func (j *Joined) Presence() string {
+	return Presence(j.Membership.Who(), j.RenamedFrom, j.Membership.Name, j.Others)
 }
 
 // JoinOptions controls Join.
@@ -97,6 +108,9 @@ type JoinOptions struct {
 	// AutoSuffix picks alias-2, alias-3, ... if the alias is taken, instead
 	// of failing.
 	AutoSuffix bool
+	// UniqueName picks Name-2, Name-3, ... as the display name if another
+	// participant in the room's history already uses Name.
+	UniqueName bool
 	HTTP       *http.Client
 }
 
@@ -137,10 +151,17 @@ func Join(ctx context.Context, link string, o JoinOptions) (*Joined, error) {
 			return nil, err
 		}
 	}
-	probe := &Conn{Server: server, Secret: secret, HTTP: o.HTTP}
-	_, expiresAt, err := probe.List(ctx, 1<<62, 0)
+	// Read the history: to see who is there and, if another participant
+	// already goes by our name, pick name-2, name-3, … instead.
+	sid := protocol.NewSenderID()
+	probe := &Conn{Server: server, Secret: secret, SenderID: sid, HTTP: o.HTTP}
+	history, expiresAt, err := probe.List(ctx, 0, 0)
 	if err != nil {
 		return nil, err
+	}
+	name := o.Name
+	if o.UniqueName {
+		name = FreeName(o.Name, history)
 	}
 	if st, err = LoadState(); err != nil { // re-read: another process may have joined meanwhile
 		return nil, err
@@ -149,11 +170,15 @@ func Join(ctx context.Context, link string, o JoinOptions) (*Joined, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := st.Add(server, secret, o.Name, alias)
+	m, err := st.add(server, secret, name, alias, sid)
 	if err != nil {
 		return nil, err
 	}
-	return &Joined{Membership: m, ExpiresAt: expiresAt, ViaInvite: viaInvite}, nil
+	j := &Joined{Membership: m, ExpiresAt: expiresAt, ViaInvite: viaInvite, Others: Participants(history)}
+	if name != o.Name {
+		j.RenamedFrom = o.Name
+	}
+	return j, nil
 }
 
 func (st *State) pickAlias(alias string, autoSuffix bool) (string, error) {
@@ -176,12 +201,16 @@ func (st *State) pickAlias(alias string, autoSuffix bool) (string, error) {
 
 // Add saves a new membership under alias and makes it the default room.
 func (st *State) Add(server string, secret protocol.Secret, name, alias string) (*Membership, error) {
+	return st.add(server, secret, name, alias, protocol.NewSenderID())
+}
+
+func (st *State) add(server string, secret protocol.Secret, name, alias, sid string) (*Membership, error) {
 	if _, err := st.pickAlias(alias, false); err != nil {
 		return nil, err
 	}
 	m := &Membership{
 		Alias: alias, Server: server, Secret: secret.String(), Name: name,
-		SenderID: protocol.NewSenderID(), JoinedAt: time.Now().UTC(),
+		SenderID: sid, JoinedAt: time.Now().UTC(),
 	}
 	st.Rooms[alias] = m
 	st.Default = alias

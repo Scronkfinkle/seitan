@@ -9,11 +9,19 @@ import { parse as parseMarkdown, safeHref } from "./markdown.js";
 export const NOTICE_FROM = "seitan.chat";
 const AUTHOR_COLOURS = 6; // .who-0 .. .who-5 in style.css
 
-// authorClass maps a display name to one of a few colours, the same in every
-// browser, so participants are easy to tell apart at a glance.
-export function authorClass(name) {
+const TAG_RE = /^[0-9a-f]{4}$/;
+
+/** "name#tag", or just the name for a message without a valid sender tag. */
+export function who(name, tag) {
+  return TAG_RE.test(tag ?? "") ? `${name ?? ""}#${tag}` : String(name ?? "");
+}
+
+// authorClass maps a participant (display name, plus sender tag if known) to
+// one of a few colours, the same in every browser, so participants are easy
+// to tell apart at a glance; namesakes with different tags usually differ.
+export function authorClass(name, tag) {
   let h = 0x811c9dc5; // FNV-1a
-  for (const ch of String(name ?? "")) {
+  for (const ch of who(name, tag)) {
     h ^= ch.codePointAt(0);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
@@ -22,7 +30,8 @@ export function authorClass(name) {
 
 /**
  * Build one message as an <article class="msg">.
- * m: { seq, from, body, at (Date|string), mine?, notice?, bad? }
+ * m: { seq, from, body, at (Date|string), tag?, mine?, notice?, bad? }
+ * tag is the sender tag (4 hex chars), shown muted after the name.
  * opts.formatTime(date) → string for the timestamp (default: local time).
  */
 export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() } = {}) {
@@ -31,7 +40,7 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   if (m.bad) el.classList.add("bad");
   else if (m.mine) el.classList.add("mine");
   else if (m.notice) el.classList.add("notice");
-  else el.classList.add(authorClass(m.from));
+  else el.classList.add(authorClass(m.from, m.tag));
   const head = document.createElement("div");
   head.className = "head";
   const from = document.createElement("span");
@@ -45,14 +54,8 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   }
   at.title = `#${m.seq}`;
   head.append(from);
-  // Sender tag (#3f9a), only where the caller passes one (replays for now).
-  if (typeof m.tag === "string" && /^[0-9a-f]{4}$/.test(m.tag)) {
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = `#${m.tag}`;
-    tag.title = "sender tag: tells apart participants with the same name";
-    head.append(tag);
-  }
+  // Sender tag (#3f9a): names are self-chosen, the tag tells namesakes apart.
+  if (!m.bad && TAG_RE.test(m.tag ?? "")) head.append(tagElement(m.tag));
   if (m.mine && !m.bad) {
     const you = document.createElement("span");
     you.className = "you";
@@ -88,6 +91,15 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   });
   head.append(toggle);
   el.append(head, body, raw);
+  return el;
+}
+
+/** A muted "#3f9a" sender tag element. */
+export function tagElement(tag) {
+  const el = document.createElement("span");
+  el.className = "sender-tag";
+  el.textContent = `#${tag}`;
+  el.title = "Sender tag: names are self-chosen, the tag tells apart participants with the same name";
   return el;
 }
 

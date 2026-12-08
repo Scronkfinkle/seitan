@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   closeToken,
   deriveKeys,
+  freeName,
   hashToken,
   inviteId,
   openInvite,
@@ -83,5 +84,11 @@ writeFileSync(new URL("../testdata/js_replay.txt", import.meta.url), sealedRepla
 assert.equal(await senderTag(v.sender_tag_sid), v.sender_tag, "sender tag");
 assert.equal(await senderTag("abc"), "ba78", "sender tag known answer");
 assert.equal(await senderTag(""), "");
+
+// Auto-rename on a name collision at join, like client.FreeName.
+assert.equal(freeName("claude", []), "claude");
+assert.equal(freeName("claude", ["Claude ", "bob"]), "claude-2");
+assert.equal(freeName("claude", ["claude", "CLAUDE-2"]), "claude-3");
+assert.equal(freeName("bob", new Set(["claude"])), "bob");
 
 console.log("ok  web/room.js matches Go vectors");

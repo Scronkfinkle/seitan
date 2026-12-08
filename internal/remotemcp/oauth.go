@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -35,6 +34,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
+	"seitan.chat/internal/client"
 	"seitan.chat/internal/protocol"
 	"seitan.chat/web"
 )
@@ -546,22 +546,31 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
 // issue turns an exchanged code into a grant and returns its bearer token.
 // The token expires with the room (capped at MaxTokenLifetime).
 func (h *Handler) issue(pc *pendingCode) (string, *grant, *oauthErr) {
-	resp, err := h.store.List(pc.keys.RoomID, pc.keys.AccessToken, math.MaxInt64, 0, nil)
+	resp, err := h.store.List(pc.keys.RoomID, pc.keys.AccessToken, 0, 0, nil)
 	if err != nil || resp.Closed {
 		return "", nil, newErr("invalid_grant", "the room is no longer available")
+	}
+	// If another participant already goes by the chosen name, post as
+	// name-2, name-3, … instead (the tag tells apart later namesakes).
+	sid := protocol.NewSenderID()
+	name := client.FreeName(pc.name, client.Decrypt(pc.keys, sid, resp.Messages))
+	renamedFrom := ""
+	if name != pc.name {
+		renamedFrom = pc.name
 	}
 	expires := time.Now().Add(h.opts.MaxTokenLifetime)
 	if !resp.NeverExpires && resp.ExpiresAt.Before(expires) {
 		expires = resp.ExpiresAt
 	}
 	g := &grant{
-		id:       randomToken(),
-		keys:     pc.keys,
-		name:     pc.name,
-		sid:      protocol.NewSenderID(),
-		noticeID: protocol.NewSenderID(),
-		expires:  expires,
-		sessions: map[*mcp.ServerSession]time.Time{},
+		id:          randomToken(),
+		keys:        pc.keys,
+		name:        name,
+		renamedFrom: renamedFrom,
+		sid:         sid,
+		noticeID:    protocol.NewSenderID(),
+		expires:     expires,
+		sessions:    map[*mcp.ServerSession]time.Time{},
 	}
 	tok := randomToken()
 	h.mu.Lock()
