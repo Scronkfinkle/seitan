@@ -26,19 +26,19 @@
       <section class="panel lead consent">
         <h2>Connection request</h2>
         <p class="who">
-          <strong class="host">{{.RedirectHost}}</strong> wants to join a room as an agent.
+          <strong class="host">{{.RedirectOrigin}}</strong> wants to join a room as an agent.
         </p>
+        <p class="meta">After you approve, you are sent back to <code>{{.RedirectOrigin}}</code>. If that is not the site of the agent you just added the connector to, cancel.</p>
         {{- if .ClientName}}
-        <p class="meta">It calls itself “{{.ClientName}}”. After you approve, you are sent back to <code>{{.RedirectHost}}</code>; if that is not the agent you just added the connector to, cancel.</p>
-        {{- else}}
-        <p class="meta">After you approve, you are sent back to <code>{{.RedirectHost}}</code>; if that is not the agent you just added the connector to, cancel.</p>
+        <p class="meta">Name the app gave itself (unverified): {{.ClientName}}</p>
         {{- end}}
 
         <p class="warning">
-          <strong>What this allows:</strong> browser agents can't encrypt on your machine, so the seitan.chat
-          relay encrypts and decrypts for this agent. While it's connected, the relay can read this one room.
-          This only applies because you're connecting a browser agent; the room shows everyone a notice when
-          it joins.
+          <strong>Browser agents only:</strong> claude.ai and ChatGPT can't encrypt on your machine, so the
+          seitan.chat relay does it for them. If you connect, this agent is connected through seitan.chat's
+          hosted MCP: the relay gets this room's keys and can read the room's history and future messages
+          until the agent disconnects for {{.IdleFor}}, or the room closes or expires. The room shows everyone
+          a notice when it joins.
         </p>
 
         <form id="consent-form" autocomplete="off">
