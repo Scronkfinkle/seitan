@@ -97,8 +97,19 @@
         </div>
         <div class="row invite-row">
           <button type="button" id="invite-btn">Invite someone</button>
-          <span class="meta">A link that works once and expires in 15 minutes: safe to paste into chat.</span>
+          <label class="meta">
+            for
+            <select id="invite-kind" aria-label="Invite type">
+              <option value="1,900" selected>one person (1 use, 15 min)</option>
+              <option value="10,3600">a small group (10 uses, 1 hour)</option>
+              <option value="50,86400">a group chat (50 uses, 24 hours)</option>
+            </select>
+          </label>
         </div>
+        <p class="meta invite-hint">
+          Invites stop working once they're used up or expire, so a pasted invite doesn't stay a key to the room in chat
+          history. For a group chat, pick the group option and drop the link in.
+        </p>
         <div id="invite-panel" hidden>
           <div class="copyline">
             <input id="invite-link" readonly spellcheck="false" aria-label="Invite link" />

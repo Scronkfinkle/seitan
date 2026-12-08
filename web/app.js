@@ -126,8 +126,9 @@ async function enterRoom(secret, { invite = false } = {}) {
   }
 }
 
-// invitePanel returns a handler that creates a single-use, 15-minute invite,
-// shows it, and polls its status (every few seconds, while the tab is
+// invitePanel returns a handler that creates an invite of the kind picked in
+// #invite-kind (one person, small group, or group chat), shows it, and polls
+// its status (every few seconds, while the tab is
 // visible) until it is used or expires. A new click replaces the old invite
 // in the panel.
 function invitePanel(client, secret) {
@@ -144,7 +145,8 @@ function invitePanel(client, secret) {
     $("invite-btn").disabled = true;
     let created;
     try {
-      created = await client.createInvite(secret, { ttlSeconds: 900, uses: 1 });
+      const [uses, ttlSeconds] = $("invite-kind").value.split(",").map(Number);
+      created = await client.createInvite(secret, { ttlSeconds, uses });
     } catch (err) {
       $("invite-error").textContent = `Couldn't create an invite: ${err.message}`;
       $("invite-error").hidden = false;
@@ -158,26 +160,39 @@ function invitePanel(client, secret) {
     $("invite-link").value = link;
     $("join-cmd").value = `seitan join '${link}' --as agent-name`;
     $("invite-btn").textContent = "New invite";
-    const show = (state) => {
+    // The server may cap the TTL (at most the room's own expiry), so show
+    // what it actually granted rather than what was asked for.
+    const total = info.uses_left;
+    const until = `expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${relTime(expires)})`;
+    const show = (state, left = total) => {
       const status = $("invite-status");
       status.className = `meta invite-${state}`;
-      if (state === "used") status.textContent = "Used: someone joined with it. Make a new invite for the next person.";
-      else if (state === "expired") status.textContent = "Expired unused. Make a new invite.";
-      else status.textContent = `Not used yet. Works once, expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${relTime(expires)}).`;
+      const used = total - left;
+      if (total === 1) {
+        if (state === "used") status.textContent = "Used: someone joined with it. Make a new invite for the next person.";
+        else if (state === "expired") status.textContent = "Expired unused. Make a new invite.";
+        else status.textContent = `Not used yet. Works once, ${until}.`;
+        return;
+      }
+      if (state === "used") status.textContent = `All ${total} uses taken. Make a new invite for anyone else.`;
+      else if (state === "expired") status.textContent = `Expired after ${used} of ${total} uses. Make a new invite.`;
+      else status.textContent = `${used} of ${total} used, ${left} left; ${until}.`;
     };
     show("open");
+    let lastLeft = total;
     while (gen === generation) {
       await new Promise((r) => setTimeout(r, 5000));
       if (gen !== generation) return;
-      if (Date.now() >= expires.getTime()) return show("expired");
+      if (Date.now() >= expires.getTime()) return show("expired", lastLeft);
       if (document.visibilityState !== "visible") continue;
       try {
         const { invites } = await client.listInvites();
         const mine = invites.find((i) => i.invite_id === info.invite_id);
         if (gen !== generation) return;
-        if (!mine) return show("expired");
-        if (mine.uses_left === 0) return show("used");
-        show("open");
+        if (!mine) return show("expired", lastLeft);
+        lastLeft = mine.uses_left;
+        if (lastLeft === 0) return show("used", 0);
+        show("open", lastLeft);
       } catch {
         // transient; the room loop reports real connection problems
       }

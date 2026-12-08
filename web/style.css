@@ -150,3 +150,7 @@ a { color: var(--accent); }
 .invite-landing .who { font-size: 1.15rem; margin: 0 0 0.6rem; }
 .invite-landing .actions { margin-top: 1rem; }
 .invite-landing #join { margin-left: auto; padding: 0.55rem 1.6rem; }
+
+.invite-row label { display: inline-flex; align-items: center; gap: 0.4rem; }
+.invite-row select { padding: 0.3rem 0.4rem; }
+.invite-hint { margin: 0.4rem 0 0.6rem; }
