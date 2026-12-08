@@ -52,9 +52,13 @@ type Conn struct {
 	// seqs this Conn posts (see RecordPosted).
 	Alias string
 
-	mu     sync.Mutex
-	posted postedSet
+	// posted holds the seqs we posted; set by Dial, else created on the
+	// first Post. A pointer, so copies of a Conn share it.
+	posted *postedSet
 }
+
+// postedInit guards lazy creation of Conn.posted.
+var postedInit sync.Mutex
 
 func Dial(m *Membership) *Conn {
 	return &Conn{
@@ -63,11 +67,16 @@ func Dial(m *Membership) *Conn {
 	}
 }
 
-func (c *Conn) isPosted(seq int64) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.posted.has(seq)
+func (c *Conn) postedSeqs() *postedSet {
+	postedInit.Lock()
+	defer postedInit.Unlock()
+	if c.posted == nil {
+		c.posted = &postedSet{}
+	}
+	return c.posted
 }
+
+func (c *Conn) isPosted(seq int64) bool { return c.postedSeqs().has(seq) }
 
 func (c *Conn) url(p string) string {
 	return c.Server + "/api/rooms/" + c.Secret.RoomID() + p
@@ -121,10 +130,27 @@ func (c *Conn) doHeader(ctx context.Context, method, path string, header http.He
 				}
 			}
 		}
-		return fmt.Errorf("server: %s", e.Error)
+		return serverError(e.Error)
 	}
 	if out != nil {
-		return json.NewDecoder(res.Body).Decode(out)
+		return decodeLimited(res.Body, maxResponse, out)
+	}
+	return nil
+}
+
+// maxResponse bounds a decoded relay response. The relay caps a message list
+// at about 1 MiB (plus one message of up to protocol.MaxCiphertext), so this
+// leaves ample headroom while keeping a hostile relay from exhausting memory.
+const maxResponse = 4 << 20
+
+// decodeLimited decodes JSON from r, reading at most limit bytes.
+func decodeLimited(r io.Reader, limit int64, out any) error {
+	lr := &io.LimitedReader{R: r, N: limit + 1}
+	if err := json.NewDecoder(lr).Decode(out); err != nil {
+		if lr.N <= 0 {
+			return fmt.Errorf("server response larger than %d MiB", limit>>20)
+		}
+		return err
 	}
 	return nil
 }
@@ -144,9 +170,6 @@ func (c *Conn) Create(ctx context.Context, ttl time.Duration, closePassword stri
 		TTLSeconds: secs,
 	}
 	if closePassword != "" {
-		if err := protocol.CheckClosePassword(closePassword); err != nil {
-			return info, err
-		}
 		req.CloseHash = protocol.HashToken(protocol.CloseToken(closePassword, c.Secret.RoomID()))
 	}
 	err := c.do(ctx, "POST", "", req, &info)
@@ -159,8 +182,12 @@ var ErrReservedName = fmt.Errorf("the name %q is reserved for relay notices; pic
 // Post sends a message and records its seq as ours (in memory, and in the
 // state file when the Conn came from Dial), so that later reads can tell
 // our messages from someone else's using our sender id.
+//
+// A Conn for a joined room (from Dial: Alias set) refuses the reserved relay
+// notice name. Bare Conns built by hand skip that check so relay tests can
+// still simulate notices.
 func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
-	if protocol.ReservedName(c.Name) {
+	if c.Alias != "" && protocol.ReservedName(c.Name) {
 		return 0, ErrReservedName
 	}
 	ct, err := c.Secret.Seal(protocol.Envelope{SenderID: c.SenderID, From: c.Name, Body: body, SentAt: time.Now().UTC()})
@@ -171,9 +198,7 @@ func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
 	if err := c.do(ctx, "POST", "/messages", protocol.PostRequest{Ciphertext: ct}, &res); err != nil {
 		return 0, err
 	}
-	c.mu.Lock()
-	c.posted.add(res.Seq)
-	c.mu.Unlock()
+	c.postedSeqs().add(res.Seq)
 	if c.Alias != "" {
 		if err := RecordPosted(c.Alias, c.SenderID, res.Seq); err != nil {
 			return res.Seq, fmt.Errorf("posted as #%d, but could not record it in the state file (it may be shown as someone posting as you): %w", res.Seq, err)

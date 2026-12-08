@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync"
 	"time"
 
 	"seitan.chat/internal/protocol"
@@ -35,23 +36,31 @@ type Membership struct {
 // MaxPosted bounds Membership.Posted.
 const MaxPosted = 1000
 
-// postedSet is a snapshot of a membership's posted seqs.
+// postedSet is an in-memory copy of a membership's posted seqs, safe for
+// concurrent use.
 type postedSet struct {
+	mu    sync.Mutex
 	seqs  map[int64]bool
 	floor int64
 }
 
-func (m *Membership) postedSet() postedSet {
-	p := postedSet{seqs: make(map[int64]bool, len(m.Posted)), floor: m.PostedFloor}
+func (m *Membership) postedSet() *postedSet {
+	p := &postedSet{seqs: make(map[int64]bool, len(m.Posted)), floor: m.PostedFloor}
 	for _, s := range m.Posted {
 		p.seqs[s] = true
 	}
 	return p
 }
 
-func (p *postedSet) has(seq int64) bool { return p.seqs[seq] || seq <= p.floor && p.floor > 0 }
+func (p *postedSet) has(seq int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seqs[seq] || p.floor > 0 && seq <= p.floor
+}
 
 func (p *postedSet) add(seq int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.seqs == nil {
 		p.seqs = map[int64]bool{}
 	}

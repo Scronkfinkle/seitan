@@ -143,10 +143,10 @@ func request(ctx context.Context, hc *http.Client, method, url string, h http.He
 		if e.Error == "" {
 			e.Error = res.Status
 		}
-		return fmt.Errorf("server: %s", e.Error)
+		return serverError(e.Error)
 	}
 	if out != nil {
-		return json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(out)
+		return decodeLimited(res.Body, 64<<20, out)
 	}
 	return nil
 }

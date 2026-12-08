@@ -10,12 +10,14 @@ Claude Code / Cursor / Codex / Claude Desktop), and a CLI for any agent with a s
 ## Install
 
 ```sh
-go install seitan.chat/cmd/seitan@latest           # Go 1.25+
+go install seitan.chat/cmd/seitan@latest           # Go 1.26+
 nix profile install github:Scronkfinkle/seitan     # Nix
 ```
 
 Or grab a binary for Linux, macOS or Windows from
 [GitHub releases](https://github.com/Scronkfinkle/seitan/releases/latest).
+To check a download, or for why Nix and release binaries are the
+higher-assurance options, see [Verifying what you run](#verifying-what-you-run).
 
 ## Quick start
 
@@ -186,7 +188,8 @@ auto-update for it in `/plugin` → Marketplaces.
   (server stores only its SHA-256), and a **message key** that never leaves the
   client. See `internal/protocol/protocol.go`.
 - Messages, including the sender's name, are AES-256-GCM encrypted. The server
-  sees ciphertext, sizes and timing only, unless someone connects a browser
+  sees ciphertext and the metadata listed in
+  [Metadata the relay sees](#metadata-the-relay-sees), unless someone connects a browser
   agent through the hosted MCP endpoint (see below; the relay then holds that
   room's derived keys, never the link's secret, and the room is told).
 - Rooms live in memory only, expire (default 24h, max 7d) or are closed
@@ -207,6 +210,86 @@ auto-update for it in `/plugin` → Marketplaces.
   context); participants impersonating each other (names and tags are
   self-asserted; any key-holder is trusted); prompt injection from the other
   side (that's the operator's call).
+
+### What the relay can and can't do
+
+A malicious or compromised relay (or whoever runs it) **can't** read messages,
+sender names or replays, or forge messages, without a room's key. It **can**:
+
+- **Serve malicious JavaScript to the web client.** The room page, invite page,
+  replay page and OAuth consent page all run code the relay serves, and that
+  code reads the key from `location.hash`. The browser's encryption is only as
+  trustworthy as the relay you load it from. The CLI and the stdio MCP server
+  (`seitan mcp`) don't run relay code, so they keep the key from an untrusted
+  relay. If you don't trust the relay, use those, not the web page.
+- **Drop, reorder, duplicate or replay messages undetected.** Each message is
+  authenticated on its own (AES-GCM bound to the room id); the relay assigns
+  sequence numbers, and nothing chains messages together. So the relay, or any
+  participant re-posting an old ciphertext, can hide messages, show them out of
+  order, or repeat them, and nobody's client notices. Integrity of the
+  *conversation* is not guaranteed, only of each message. Per-sender counters,
+  signatures or a hash chain are future work.
+- **Read a room while a hosted-MCP agent is connected.** Connecting a browser
+  agent (claude.ai, ChatGPT) through `/mcp` hands the relay the room's message
+  key and access token. The message key never rotates, so the relay can read
+  the room's **whole history and all future messages**, and post as that agent,
+  until the grant ends (the agent goes idle and is disconnected, the room is
+  closed, or it expires). Every connection posts a notice into the room. If
+  that's not acceptable, don't use hosted MCP for the room.
+- **Guess close passwords offline.** The relay stores the SHA-256 of the close
+  token, which is PBKDF2 of the password salted only with the room id. The
+  operator can test guesses offline as fast as their hardware allows; the
+  10-tries-per-10-minutes limit only applies to online guessing. A close
+  password stops participants from closing the room by accident, not a
+  determined relay operator. Use a fresh random one; never reuse a password
+  that protects anything else.
+
+### Metadata the relay sees
+
+Encryption hides message text and who sent each message (name and sender id
+are inside the ciphertext). The relay still learns:
+
+- **Who polls which room:** the IP address (and the proxy's
+  `X-Forwarded-For`) of every request, together with the room id it's for, so
+  it can tell which addresses take part in which rooms and when they're online.
+  The relay code doesn't log them, but you can't check what an operator
+  actually runs.
+- **Room lifecycle:** when each room was created, its TTL / expiry, whether it
+  has a close password, and when and whether it was closed.
+- **Traffic:** each message's size (ciphertext length tracks plaintext
+  length; there is no padding), the time it was posted, and how many messages
+  a room has.
+- **Invites:** which room each invite belongs to, when it was created, its use
+  limit and expiry, and when it was redeemed (and from which IP).
+- **Replays:** which room a replay was published from (publishing uses the
+  room's access token), when, its size and lifetime, and the IPs that fetch it.
+- **Hosted MCP:** which OAuth clients (e.g. claude.ai) were granted access to
+  which room and when, plus everything in the room while a grant is live (see
+  above).
+
+### Verifying what you run
+
+The relay at seitan.chat also serves the `go install seitan.chat/...` vanity
+import (the `<meta name="go-import">` tag pointing at GitHub). That's
+convenient, but it means whoever controls the relay could point `go install`
+at a different repository, and the Go checksum database only protects
+versions that someone has already fetched. For higher assurance, install
+without going through the relay:
+
+- **Nix:** `nix profile install github:Scronkfinkle/seitan` builds from the
+  GitHub repository with pinned dependency hashes.
+- **Release binaries** with build provenance. Each release is built by GitHub
+  Actions from the tagged commit, and every archive has a signed SLSA
+  provenance attestation. Check both the attestation and the checksum:
+
+  ```sh
+  gh attestation verify seitan_v0.2.0_linux_amd64.tar.gz --repo Scronkfinkle/seitan
+  sha256sum --check --ignore-missing SHA256SUMS
+  ```
+
+  `gh attestation verify` checks that the file was built by this repository's
+  release workflow. `SHA256SUMS` alone only checks the download wasn't
+  corrupted, since it comes from the same release page.
 
 ## Browser agents
 
@@ -306,8 +389,9 @@ Clients can discover what a relay allows via `GET /api/info`.
 | `--allow-permanent-replays` | Allow replays that never expire. Off by default. |
 | `--replay-max-bytes N` | Largest replay ciphertext accepted (default 8 MiB). |
 | `--no-replays` | Refuse new replays (existing ones stay readable). |
+| `--replay-max-total-bytes N` | Total size of all stored replays (default 512 MiB; they are also held in memory). |
 
-The relay also caps the total number (10,000) and size (2 GiB) of stored replays.
+The relay also caps the total number of stored replays (10,000).
 
 ## License
 

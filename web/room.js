@@ -149,6 +149,29 @@ export function isReservedName(name) {
 }
 
 /**
+ * The parts of a sender's label, for renderers that draw name and tag
+ * separately (render.js nameElement + tagElement): { name, tag, untagged }.
+ * tag is "????" when the sender had no (or a malformed) tag, so an untagged
+ * "alice#3f9a" can't pass as a tagged alice. env: an envelope or a name.
+ */
+export function displayParts(env, tag) {
+  const untagged = !TAG_RE.test(tag ?? "");
+  return { name: typeof env === "string" ? env : String(env?.from ?? ""), tag: untagged ? "????" : tag, untagged };
+}
+
+/**
+ * Whose message is this, from our point of view: "mine" if it carries our
+ * sender id and we posted its seq; "spoof" if it carries our sender id but we
+ * never posted it (someone copied our id to pose as us); else "other".
+ * posted: a Set (or anything with .has) of the seqs we posted.
+ * Matches client.DecryptPosted.
+ */
+export function ownership(env, seq, mySid, posted) {
+  if (!mySid || env?.sid !== mySid) return "other";
+  return posted?.has(seq) ? "mine" : "spoof";
+}
+
+/**
  * name#tag for display, exactly as protocol.DisplayName: names that could be
  * mistaken for part of a label (empty, leading/trailing space, '#', '＃', '﹟',
  * '"' or "(you)") are quoted with \ and " escaped; a missing or malformed tag

@@ -1,6 +1,6 @@
 // Tests for web/markdown.js. Run: node web/markdown_test.mjs
 import assert from "node:assert/strict";
-import { parse, safeHref } from "./markdown.js";
+import { MAX_MESSAGE_CELLS, MAX_TABLE_CELLS, parse, safeHref } from "./markdown.js";
 
 let failed = 0;
 function test(name, fn) {
@@ -13,7 +13,7 @@ function test(name, fn) {
   }
 }
 
-const BLOCKS = new Set(["para", "heading", "code", "quote", "list", "table", "hr"]);
+const BLOCKS = new Set(["para", "heading", "code", "quote", "list", "table", "hr", "note"]);
 const INLINES = new Set(["text", "code", "br", "strong", "em", "del", "link"]);
 
 // Walk the AST and check every node is of a known type and every link is http(s).
@@ -433,6 +433,97 @@ test("large and pathological inputs stay fast", () => {
     const ms = performance.now() - t0;
     assert.ok(ms < 1500, `${name} took ${ms.toFixed(0)}ms`);
   }
+});
+
+// ---------------------------------------------------------------- DoS (audit #7)
+
+// Table cells across a parsed message, at any nesting depth.
+function cellCount(blocks) {
+  let n = 0;
+  for (const b of blocks) {
+    if (b.type === "table") n += b.align.length * (b.rows.length + 1);
+    if (b.type === "quote") n += cellCount(b.children);
+    if (b.type === "list") for (const it of b.items) n += cellCount(it);
+  }
+  return n;
+}
+
+// Audit PoC: 64-column headers followed by "|" rows that padding would turn
+// into 64 cells each (~5.2M DOM nodes before the cap).
+const pipeTablePoC = (len) => {
+  const head = "|".repeat(65) + "\n" + Array(64).fill("-").join("|") + "\n";
+  const unit = head + "|\n".repeat(500);
+  return unit.repeat(Math.ceil(len / unit.length)).slice(0, len);
+};
+// Audit PoC: backtick runs of every length 1, 2, 3, ... (no run ever closes).
+const tickRunsPoC = (len) => {
+  let s = "";
+  for (let n = 1; s.length < len; n++) s += "`".repeat(n) + " a ";
+  return s;
+};
+const timed = (fn) => {
+  const t0 = performance.now();
+  const out = fn();
+  return [out, performance.now() - t0];
+};
+const MiB8 = 8 << 20;
+const budgetFor = (len) => 300 * (len / 190_000); // 300 ms per 190 KB
+
+test("table cells are capped per table and per message", () => {
+  for (const len of [190_000, MiB8]) {
+    const [ast, ms] = timed(() => p(pipeTablePoC(len)));
+    assert.ok(ms < budgetFor(len), `table PoC (${len} chars) took ${ms.toFixed(0)}ms`);
+    assert.ok(cellCount(ast) <= MAX_MESSAGE_CELLS, `${cellCount(ast)} cells`);
+    for (const b of ast) if (b.type === "table") assert.ok(b.align.length * (b.rows.length + 1) <= MAX_TABLE_CELLS);
+    // The cut-off rest is still there, as text, after a note.
+    assert.ok(ast.some((b) => b.type === "note"));
+    assert.ok(ast.some((b) => b.type === "code" && b.text.startsWith("|")));
+  }
+});
+
+test("a table over the cap keeps its first rows and shows the rest as text", () => {
+  const rows = 100;
+  const src = "| a | b | c | d | e | f | g | h | i | j | k | l | m | n | o | p | q | r | s | t | u | v | w | x | y |\n" +
+    Array(25).fill("-").join("|") + "\n" +
+    Array.from({ length: rows * 2 }, (_, k) => `| r${k} |`).join("\n") + "\n\nafter";
+  const ast = p(src);
+  assert.deepEqual(ast.map((b) => b.type), ["table", "note", "code", "para"]);
+  const t = ast[0];
+  assert.equal(t.align.length * (t.rows.length + 1), MAX_TABLE_CELLS);
+  assert.match(ast[1].text, new RegExp(`remaining ${rows * 2 - t.rows.length} rows`));
+  assert.equal(ast[2].text.split("\n")[0], `| r${t.rows.length} |`);
+  assert.equal(ast[2].text.split("\n").length, rows * 2 - t.rows.length);
+});
+
+test("tables past the per-message cell budget are shown as text", () => {
+  // Each table: 64 columns x 39 rows = 2,496 cells, so two fit and the third doesn't.
+  const table = "|" + "x|".repeat(64) + "\n" + Array(64).fill("-").join("|") + "\n" + "|y|\n".repeat(38);
+  const ast = p([table, table, table].join("\n"));
+  assert.deepEqual(ast.map((b) => b.type), ["table", "table", "note", "code"]);
+  assert.ok(cellCount(ast) <= MAX_MESSAGE_CELLS);
+  assert.equal(ast[3].text.split("\n").length, 40);
+  // Budget is shared with tables nested in quotes and lists.
+  const quoted = table.replace(/^/gm, "> ");
+  assert.ok(cellCount(p([table, quoted, table].join("\n\n"))) <= MAX_MESSAGE_CELLS);
+});
+
+test("code spans: crafted backtick runs parse in linear time", () => {
+  for (const len of [190_000, MiB8]) {
+    const s = tickRunsPoC(len);
+    const [ast, ms] = timed(() => p(s));
+    assert.ok(ms < budgetFor(len), `backtick PoC (${len} chars) took ${ms.toFixed(0)}ms`);
+    assert.equal(textOf(ast[0].children), s.trim()); // nothing matched: all literal
+  }
+  // Runs of equal length still pair up, skipping longer and shorter runs.
+  assert.deepEqual(p("`a`` ``` `` b` c `")[0].children, [
+    { type: "code", text: "a`` ``` `` b" },
+    { type: "text", text: " c `" },
+  ]);
+  assert.deepEqual(p("``x`y`` `z`")[0].children, [
+    { type: "code", text: "x`y" },
+    { type: "text", text: " " },
+    { type: "code", text: "z" },
+  ]);
 });
 
 if (failed) {
