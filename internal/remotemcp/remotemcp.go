@@ -26,9 +26,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"seitan/internal/client"
-	"seitan/internal/mcpserver"
-	"seitan/internal/protocol"
+	"seitan.chat/internal/client"
+	"seitan.chat/internal/mcpserver"
+	"seitan.chat/internal/protocol"
 )
 
 const (

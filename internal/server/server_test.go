@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"seitan/internal/client"
-	"seitan/internal/protocol"
-	"seitan/internal/server"
+	"seitan.chat/internal/client"
+	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/server"
 )
 
 func setup(t *testing.T, l server.Limits) (*httptest.Server, func(name string) *client.Conn, protocol.Secret) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"seitan/internal/server"
+	"seitan.chat/internal/server"
 )
 
 func TestGoGetVanityImport(t *testing.T) {

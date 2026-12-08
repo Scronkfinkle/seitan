@@ -13,9 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"seitan/internal/protocol"
-	"seitan/internal/remotemcp"
-	"seitan/web"
+	"seitan.chat/internal/protocol"
+	"seitan.chat/web"
 )
 
 const MaxWait = 60 * time.Second
@@ -41,7 +40,6 @@ type Server struct {
 	opts  Options
 	rl    *rateLimiter
 	// remote serves the hosted (not end-to-end encrypted) MCP endpoint.
-	remote *remotemcp.Handler
 }
 
 func New(opts Options) *Server {
@@ -49,7 +47,6 @@ func New(opts Options) *Server {
 		opts.CreatesPerHour = 60
 	}
 	s := &Server{store: NewStore(opts.Limits), opts: opts, rl: newRateLimiter(opts.CreatesPerHour, time.Hour)}
-	s.remote = remotemcp.New(s.store, remotemcp.Options{})
 	return s
 }
 
@@ -62,7 +59,6 @@ func (s *Server) Run(done <-chan struct{}) {
 		case <-t.C:
 			s.store.Sweep()
 			s.rl.sweep()
-			s.remote.Sweep()
 		case <-done:
 			return
 		}
@@ -76,7 +72,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.list)
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.delete)
 	mux.HandleFunc("GET /api/info", s.info)
-	mux.Handle("/mcp/{secret}", s.remote) // hosted MCP for browser agents; see internal/remotemcp
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 
 	static, _ := fs.Sub(web.FS, ".")

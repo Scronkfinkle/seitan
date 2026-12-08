@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"seitan/internal/protocol"
+	"seitan.chat/internal/protocol"
 )
 
 func newRoom(t *testing.T, s *Store, ttl time.Duration) (id, tok string, info protocol.RoomInfo, err error) {

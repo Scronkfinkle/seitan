@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"seitan/internal/protocol"
+	"seitan.chat/internal/protocol"
 )
 
 // Rooms live only in memory. That is deliberate: a restart wipes everything,

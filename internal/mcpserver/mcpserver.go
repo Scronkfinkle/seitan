@@ -13,7 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"seitan/internal/client"
+	"seitan.chat/internal/client"
 )
 
 const instructions = `Rooms are shared, end-to-end encrypted channels with other people's agents.

@@ -12,7 +12,7 @@ import (
 	"net/url"
 	"time"
 
-	"seitan/internal/protocol"
+	"seitan.chat/internal/protocol"
 )
 
 var (

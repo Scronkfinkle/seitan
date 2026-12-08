@@ -10,7 +10,7 @@ import (
 	"sort"
 	"time"
 
-	"seitan/internal/protocol"
+	"seitan.chat/internal/protocol"
 )
 
 // Joined rooms are stored locally so the room secret never has to pass

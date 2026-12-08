@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"seitan/internal/client"
-	"seitan/internal/mcpserver"
-	"seitan/internal/protocol"
-	"seitan/internal/server"
+	"seitan.chat/internal/client"
+	"seitan.chat/internal/mcpserver"
+	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/server"
 )
 
 var version = "dev"

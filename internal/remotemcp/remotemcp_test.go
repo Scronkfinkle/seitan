@@ -11,9 +11,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"seitan/internal/protocol"
-	"seitan/internal/remotemcp"
-	"seitan/internal/server"
+	"seitan.chat/internal/protocol"
+	"seitan.chat/internal/remotemcp"
+	"seitan.chat/internal/server"
 )
 
 type fixture struct {
