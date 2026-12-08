@@ -154,5 +154,18 @@ a { color: var(--accent); }
 .invite-row label { display: inline-flex; align-items: center; gap: 0.4rem; }
 .invite-row select { padding: 0.3rem 0.4rem; }
 .invite-hint { margin: 0.4rem 0 0.6rem; }
-button.secondary { background: transparent; color: var(--accent); border-color: var(--accent); font-weight: 400; }
 #invite-details { margin: 0.8rem 0; }
+
+/* Main call to action inside copy rows (beats the plain .copyline button style). */
+.copyline button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+
+/* In a room: the page is exactly one screen tall. Header, share card and
+   composer stay put; only the message log scrolls. */
+body.in-room { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; padding-bottom: 1rem; }
+body.in-room > header { flex: none; margin-bottom: 1rem; }
+body.in-room #room { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body.in-room #room .connect { flex: none; max-height: 40vh; overflow-y: auto; margin-bottom: 0.75rem; }
+body.in-room #log { flex: 1; min-height: 0; overflow-y: auto; margin-bottom: 0; padding: 0.25rem 0.25rem 0.75rem 0; overscroll-behavior: contain; }
+body.in-room #log:empty { flex: none; }
+body.in-room .empty { flex: 1; margin: 0; }
+body.in-room #composer { position: static; flex: none; }

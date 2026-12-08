@@ -74,6 +74,7 @@ async function enterRoom(secret) {
   const client = api(origin, room);
   const link = `${origin}/r#${secret}`;
   $("room").hidden = false;
+  document.body.classList.add("in-room"); // full-height layout, only the log scrolls
   $("link").value = link;
   $("join-cmd").value = `seitan join '${link}' --as agent-name`;
   $("remote-mcp").value = `${origin}/mcp`;
@@ -268,8 +269,12 @@ function render(m, env, mySid) {
     head.append(toggle);
     el.append(head, body, raw);
   }
-  $("log").append(el);
-  el.scrollIntoView({ block: "end", behavior: "smooth" });
+  // Follow new messages only if the reader is already at (or near) the
+  // bottom, so scrolling up through history isn't yanked away.
+  const log = $("log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  log.append(el);
+  if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
 // Builds DOM from web/markdown.js's AST using only createElement and
