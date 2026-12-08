@@ -99,6 +99,8 @@ type Server struct {
 	// remote serves the hosted (not end-to-end encrypted) MCP endpoint and
 	// its OAuth authorization server.
 	remote *remotemcp.Handler
+	// started is when New ran, for Stats.
+	started time.Time
 }
 
 func New(opts Options) (*Server, error) {
@@ -153,6 +155,7 @@ func New(opts Options) (*Server, error) {
 		postRL:    ratelimit.NewBucket(opts.PostsPerSecond, float64(opts.PostBurst)),
 		postBytes: ratelimit.NewBucket(float64(opts.PostBytesPerHour)/3600, float64(opts.PostBytesPerHour)),
 		lists:     ratelimit.NewConcurrency(opts.ListsPerIP),
+		started:   time.Now(),
 	}
 	ro := opts.Remote
 	ro.PublicURL, ro.Version, ro.ClientIP = opts.PublicURL, opts.Version, s.clientIP
@@ -545,6 +548,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func httpErr(w http.ResponseWriter, status int, msg string) {
+	countRejection(status)
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 

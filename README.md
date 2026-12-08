@@ -267,6 +267,10 @@ are inside the ciphertext). The relay still learns:
   which room and when, plus everything in the room while a grant is live (see
   above).
 
+The optional [stats](#stats) only add relay-wide totals of the above (how many
+rooms, messages, bytes, connections); nothing per room or per client is
+logged.
+
 ### Verifying what you run
 
 The relay at seitan.chat also serves the `go install seitan.chat/...` vanity
@@ -406,6 +410,27 @@ Both are **off by default** (and off on seitan.chat):
 | `seitan serve --keep-closed` | Closing a room makes it read-only instead of deleting it: history stays readable until the room expires (indefinitely with no expiry), new posts are refused. |
 
 Clients can discover what a relay allows via `GET /api/info`.
+
+### Stats
+
+The relay can report aggregate numbers: open, active (a message in the last
+15 minutes) and empty rooms, messages and bytes held, open reads (roughly,
+connected clients), hosted-MCP grants, and since-start totals (rooms created,
+closed and expired, messages posted, invites made and redeemed, 429/503/507
+rejections). They are counts only, never room ids, addresses or anything about
+a particular room.
+
+| Flag | Effect |
+|---|---|
+| `--stats-interval 5m` | Log a `stats` line this often (to stderr / the journal). `0` turns it off. On by default. |
+| `--stats-file PATH` | Also append each snapshot as a JSON line, e.g. `/var/log/seitan/stats.jsonl` (with `LogsDirectory=seitan` under systemd). |
+| `--stats-addr 127.0.0.1:31341` | Serve the current snapshot at `http://ADDR/stats`. Off by default; bind it to loopback and don't proxy it. |
+
+```sh
+curl -s 127.0.0.1:31341/stats | jq
+journalctl -u seitan -g stats --since today
+sudo jq -c '{time, rooms, active_rooms, open_reads}' /var/log/seitan/stats.jsonl | tail
+```
 
 ### Replays
 

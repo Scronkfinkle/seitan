@@ -132,6 +132,8 @@ type room struct {
 	notify chan struct{}
 	// waiters counts long-polls currently blocked on notify.
 	waiters int
+	// lastPost is when the latest message arrived (zero: none yet).
+	lastPost time.Time
 }
 
 // closeFail is one client's close-password failure record in one room.
@@ -167,6 +169,7 @@ type Store struct {
 	closed     map[string]tombstone
 	invites    map[string]*invite
 	totalBytes int
+	counts     storeCounts // cumulative since start, for Stats
 	limits     Limits
 	now        func() time.Time
 }
@@ -219,6 +222,7 @@ func (s *Store) Create(id, tokenHash, closeHash string, ttl time.Duration) (prot
 	if len(s.rooms) >= s.limits.MaxRooms {
 		return protocol.RoomInfo{}, ErrFull
 	}
+	s.counts.roomsCreated++
 	s.rooms[id] = &room{tokenHash: tokenHash, closeHash: closeHash, expiresAt: expiresAt, invites: map[string]struct{}{}, notify: make(chan struct{})}
 	return protocol.RoomInfo{ID: id, ExpiresAt: expiresAt, NeverExpires: expiresAt.IsZero()}, nil
 }
@@ -267,6 +271,7 @@ func (s *Store) liveLocked(id string) (*room, bool) {
 		return nil, false
 	}
 	if s.expired(r.expiresAt) {
+		s.counts.roomsExpired++
 		s.deleteLocked(id, r)
 		return nil, false
 	}
@@ -316,7 +321,10 @@ func (s *Store) Post(id, token, ct string) (int64, error) {
 	seq := int64(len(r.messages) + 1)
 	r.messages = append(r.messages, protocol.StoredMessage{Seq: seq, Ciphertext: ct, ReceivedAt: s.now().UTC()})
 	r.bytes += n
+	r.lastPost = s.now()
 	s.totalBytes += n
+	s.counts.messagesPosted++
+	s.counts.bytesPosted += int64(n)
 	s.wakeLocked(r)
 	return seq, nil
 }
@@ -431,6 +439,7 @@ func (s *Store) DeleteFrom(id, token, closeToken, client string) error {
 	if err := s.checkCloseLocked(r, closeToken, client); err != nil {
 		return err
 	}
+	s.counts.roomsClosed++
 	if s.limits.KeepClosed {
 		r.closed = true
 		s.dropInvitesLocked(r)
@@ -577,6 +586,7 @@ func (s *Store) CreateInvite(roomID, token, inviteID, ciphertext string, ttl tim
 	inv := &invite{roomID: roomID, ciphertext: ciphertext, usesLeft: uses, expiresAt: expiresAt}
 	s.invites[inviteID] = inv
 	r.invites[inviteID] = struct{}{}
+	s.counts.invitesCreated++
 	return inv.info(inviteID), nil
 }
 
@@ -599,6 +609,7 @@ func (s *Store) RedeemInvite(inviteID string) (string, error) {
 	ct := inv.ciphertext
 	inv.usesLeft--
 	inv.used++
+	s.counts.invitesRedeemed++
 	if inv.usesLeft == 0 {
 		inv.ciphertext = "" // the invite itself is gone; only the tombstone remains
 	}

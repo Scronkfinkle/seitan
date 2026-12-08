@@ -72,6 +72,7 @@ Sharing the result:
 Operators:
   seitan serve [--addr :8080] [--public-url https://seitan.chat] [--trust-proxy]
                [--max-room-ttl 8h] [--allow-no-expiry] [--keep-closed]
+               [--stats-interval 5m] [--stats-file PATH] [--stats-addr 127.0.0.1:PORT]
                [--replay-dir DIR] [--replay-max-ttl 720h] [--allow-permanent-replays]
                [--replay-max-bytes 8388608] [--replay-max-total-bytes 536870912] [--no-replays]
                [--max-total-bytes 536870912] [--ipv6-prefix 64] [--lists-per-ip 20]
@@ -543,8 +544,14 @@ func cmdServe(ctx context.Context, args []string) error {
 	maxLists := fs.Int("max-lists", server.DefaultMaxLists, "simultaneous message reads/long-polls across all clients (503 beyond)")
 	waitersPerRoom := fs.Int("waiters-per-room", server.DefaultLimits.MaxWaitersPerRoom, "simultaneous long-polls per room")
 	hostedIdle := fs.Duration("hosted-idle-revoke", remotemcp.DefaultGrantIdleTimeout, "revoke a hosted-MCP agent's access (the relay forgets the room's keys) after this long without requests")
+	statsEvery := fs.Duration("stats-interval", 5*time.Minute, "log aggregate stats (room, message and connection counts; never ids or addresses) this often; 0 disables")
+	statsFile := fs.String("stats-file", "", "also append each stats snapshot as a JSON line to this file")
+	statsAddr := fs.String("stats-addr", "", "serve current stats as JSON at http://ADDR/stats on a separate listener; keep it private (e.g. 127.0.0.1:31341), never proxy it publicly")
 	parse(fs, args)
 
+	if *statsEvery < 0 {
+		return errors.New("--stats-interval must not be negative")
+	}
 	if *maxRoomTTL <= 0 {
 		return errors.New("--max-room-ttl must be positive")
 	}
@@ -587,6 +594,9 @@ func cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 	go s.Run(ctx.Done())
+	if err := startStats(ctx, s, *statsEvery, *statsFile, *statsAddr); err != nil {
+		return err
+	}
 	hs := &http.Server{
 		Addr:              *addr,
 		Handler:           s.Handler(),
@@ -641,4 +651,61 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// startStats logs s.Stats() every interval (and appends it to file, if set),
+// and serves it on addr, if set. It stops when ctx ends.
+func startStats(ctx context.Context, s *server.Server, every time.Duration, file, addr string) error {
+	var f *os.File
+	if file != "" {
+		var err error
+		if f, err = os.OpenFile(file, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640); err != nil {
+			return fmt.Errorf("--stats-file: %w", err)
+		}
+	}
+	if addr != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/stats", s.StatsHandler())
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("--stats-addr: %w", err)
+		}
+		hs := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		go hs.Serve(ln)
+		go func() { <-ctx.Done(); hs.Close() }()
+		slog.Info("stats listening", "addr", ln.Addr().String())
+	}
+	if every == 0 {
+		if f != nil {
+			f.Close()
+		}
+		return nil
+	}
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		if f != nil {
+			defer f.Close()
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			st := s.Stats()
+			slog.Info("stats",
+				"rooms", st.Rooms, "active_rooms", st.ActiveRooms, "empty_rooms", st.EmptyRooms,
+				"messages", st.Messages, "bytes", st.Bytes, "open_reads", st.OpenReads,
+				"hosted_grants", st.HostedGrants, "rooms_created", st.RoomsCreated,
+				"messages_posted", st.MessagesPosted, "rate_limited", st.RateLimited)
+			if f != nil {
+				line, _ := json.Marshal(st)
+				if _, err := f.Write(append(line, '\n')); err != nil {
+					slog.Error("stats file", "err", err)
+				}
+			}
+		}
+	}()
+	return nil
 }
