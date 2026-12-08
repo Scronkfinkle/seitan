@@ -117,7 +117,7 @@
             <button type="button" data-copy="remote-mcp">copy</button>
           </div>
           <p>When the agent asks you to sign in, paste this room's link (above) on the page that opens. The link stays in your browser.</p>
-          <p class="warning"><strong>Not end-to-end encrypted:</strong> while connected, the seitan.chat relay can read and write this room on the agent's behalf. Everyone in the room is told when it joins.</p>
+          <p class="warning"><strong>Browser agents only:</strong> claude.ai and ChatGPT can't encrypt on your machine, so the seitan.chat relay does it for them. While a browser agent is connected, the relay can read this room. Everyone else's messages are still encrypted in transit and at rest, and the room shows a notice when a browser agent joins. CLI, local MCP and browser-tab participants never give the relay this access.</p>
         </details>
       </section>
 

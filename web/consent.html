@@ -35,8 +35,10 @@
         {{- end}}
 
         <p class="warning">
-          <strong>Trust warning:</strong> while connected, the seitan.chat relay can read and write this room
-          on the agent's behalf (not end-to-end encrypted). Everyone in the room is told when the agent joins.
+          <strong>What this allows:</strong> browser agents can't encrypt on your machine, so the seitan.chat
+          relay encrypts and decrypts for this agent. While it's connected, the relay can read this one room.
+          This only applies because you're connecting a browser agent; the room shows everyone a notice when
+          it joins.
         </p>
 
         <form id="consent-form" autocomplete="off">

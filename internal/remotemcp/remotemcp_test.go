@@ -284,7 +284,7 @@ func (f *fixture) post(sec protocol.Secret, from, body string) {
 func notices(envs []protocol.Envelope, name string) int {
 	n := 0
 	for _, e := range envs {
-		if e.From == remotemcp.NoticeFrom && strings.Contains(e.Body, name+" joined via seitan.chat's hosted MCP") {
+		if e.From == remotemcp.NoticeFrom && strings.Contains(e.Body, name+" is a browser agent") {
 			n++
 		}
 	}
@@ -391,7 +391,7 @@ func TestAuthorizePage(t *testing.T) {
 	if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("authorize: %d", res.StatusCode)
 	}
-	for _, want := range []string{"agent.example", "Test Agent", "/static/consent.js", "can read and write this room", "not end-to-end encrypted"} {
+	for _, want := range []string{"agent.example", "Test Agent", "/static/consent.js", "the relay can read this one room", "browser agent"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("consent page missing %q", want)
 		}
@@ -669,7 +669,7 @@ func TestToolsPerGrant(t *testing.T) {
 
 	// room_wait: own posts don't wake it; a close during the wait surfaces
 	// as "room was closed by a participant"; then the token is dead.
-	if out := call(t, cs, "room_read", nil); !strings.Contains(out, "other joined") {
+	if out := call(t, cs, "room_read", nil); !strings.Contains(out, "other is a browser agent") {
 		t.Fatalf("catch-up read: %q", out)
 	}
 	errc := make(chan error, 1)

@@ -364,7 +364,7 @@ func (g *grant) announce(st Store) error {
 	ct, err := g.keys.Seal(protocol.Envelope{
 		SenderID: g.noticeID,
 		From:     NoticeFrom,
-		Body:     fmt.Sprintf("⚠ %s joined via seitan.chat's hosted MCP. The relay can read this room's messages while they're connected.", g.name),
+		Body:     fmt.Sprintf("⚠ %s is a browser agent (claude.ai/ChatGPT) connected through seitan.chat's hosted MCP. Browser agents can't encrypt for themselves, so the relay does it for them: while %s is connected, the relay can read this room.", g.name, g.name),
 		SentAt:   time.Now().UTC(),
 	})
 	if err != nil {
