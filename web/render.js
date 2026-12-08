@@ -116,7 +116,16 @@ export function messageElement(m, { formatTime = (d) => d.toLocaleTimeString() }
   at.title = `#${m.seq}`;
   head.append(from);
   // Sender tag (#3f9a): names are self-chosen, the tag tells namesakes apart.
-  if (!m.bad && TAG_RE.test(m.tag ?? "")) head.append(tagElement(m.tag));
+  // [#12, protocol owner] "????" = untagged sender (room.js displayParts).
+  if (!m.bad && (TAG_RE.test(m.tag ?? "") || m.tag === "????")) head.append(tagElement(m.tag));
+  // [#12, protocol owner] Our sender id on a message we never posted.
+  if (m.spoof && !m.bad) {
+    const warn = document.createElement("span");
+    warn.className = "spoof";
+    warn.textContent = "⚠ someone posted as you";
+    warn.title = "This message carries your sender id, but this tab didn't post it: another participant copied your id to pose as you.";
+    head.append(warn);
+  }
   if (m.mine && !m.bad) {
     const you = document.createElement("span");
     you.className = "you";

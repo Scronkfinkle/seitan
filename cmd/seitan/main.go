@@ -176,11 +176,20 @@ func cmdNew(ctx context.Context, args []string) error {
 	} else if !client.ValidAlias(*alias) {
 		return fmt.Errorf("invalid --alias %q: use 1-32 letters, digits, '.', '_' or '-'", *alias)
 	}
+	if protocol.ReservedName(*name) {
+		return client.ErrReservedName
+	}
+	if err := protocol.CheckRelayURL(*srv); err != nil {
+		return err
+	}
 	var closePW string
 	if *protect {
 		pw, err := closePassword(ctx, true)
 		if err != nil {
 			return fmt.Errorf("close password: %w", err)
+		}
+		if err := protocol.CheckClosePassword(pw); err != nil {
+			return err
 		}
 		closePW = pw
 	}

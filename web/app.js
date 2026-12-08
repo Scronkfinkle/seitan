@@ -1,3 +1,4 @@
+import { closePasswordProblem, displayParts, ownership } from "./room.js";
 import { api, deleteReplay, freeName, newSecret, newSenderId, openRoom, senderTag } from "./room.js";
 import { NOTICE_FROM, malformedElement, messageElement, relTime } from "./render.js";
 
@@ -67,6 +68,14 @@ if (location.hash.length > 1) {
       $("create-error").hidden = false;
       return;
     }
+    // Minimum length (protocol.MinClosePasswordLen): it can be guessed online
+    // (rate-limited) and offline by whoever runs the relay.
+    const pwProblem = closePassword ? closePasswordProblem(closePassword) : "";
+    if (pwProblem) {
+      $("create-error").textContent = pwProblem;
+      $("create-error").hidden = false;
+      return;
+    }
     const submit = e.target.querySelector("button[type=submit]");
     submit.disabled = true;
     try {
@@ -121,16 +130,30 @@ async function enterRoom(secret) {
   $("my-tag").textContent = `#${myTag}`;
   $("my-tag").title = "Your sender tag: others see you as name#tag. Names are self-chosen; the tag tells namesakes apart.";
 
+  // Seqs this tab posted (from the relay's post responses). Our sender id
+  // alone doesn't make a message ours: anyone who sees it could copy it.
+  // A message with our id and a seq not in here is flagged as impersonation.
+  const posted = postedSeqs(room.roomId);
+  // Settles when no post is in flight: the long-poll can deliver our own
+  // message before its post response arrives.
+  let inflight = Promise.resolve();
   const send = async () => {
     const body = $("body").value;
     if (!body.trim()) return;
+    let done;
+    const pending = new Promise((r) => (done = r));
+    const previous = inflight;
+    inflight = Promise.all([previous, pending]);
     try {
       const ct = await room.seal({ sid, from: $("name").value || "human", body, at: new Date().toISOString() });
-      await client.post(ct);
+      const res = await client.post(ct);
+      if (Number.isSafeInteger(res?.seq)) posted.add(res.seq);
       $("body").value = "";
       setError(null);
     } catch (err) {
       setError(err.message);
+    } finally {
+      done();
     }
   };
   $("composer").addEventListener("submit", (e) => (e.preventDefault(), send()));
@@ -188,16 +211,19 @@ async function enterRoom(secret) {
         // Never throws: a bad message renders as a placeholder and the
         // loop goes on with the next one.
         const env = await decrypt(room, m);
+        // Our id but a seq we don't know (yet): wait for posts in flight.
+        if (!env.bad && ownership(env, m.seq, sid, posted) === "spoof") await inflight;
+        const own = env.bad ? "other" : ownership(env, m.seq, sid, posted);
         let tag = "";
         try {
           tag = env.bad ? "" : await senderTag(env.sid);
           if (env.malformed) renderMalformed(m);
-          else render(m, env, sid, tag);
+          else render(m, env, own, tag);
         } catch {
           env.bad = env.malformed = true;
           renderMalformed(m);
         }
-        if (!env.bad && env.sid !== sid) others.add(env.from);
+        if (!env.bad && own !== "mine") others.add(env.from);
         // Unreadable messages are left out of replays.
         if (!env.bad) {
           history.push({
@@ -539,19 +565,43 @@ function renderMalformed(m) {
   $("log").append(malformedElement(m?.seq, isoTime(m?.received_at)));
 }
 
-function render(m, env, mySid, tag) {
+// postedSeqs is the set of seqs this tab posted in a room, kept in
+// sessionStorage (like the tab's sender id) and bounded to the last 1000.
+function postedSeqs(roomId) {
+  const key = `seitan:${roomId}:posted`;
+  let list = [];
+  try {
+    list = JSON.parse(sessionStorage.getItem(key) ?? "[]").filter(Number.isSafeInteger);
+  } catch {}
+  const set = new Set(list);
+  return {
+    has: (seq) => set.has(seq),
+    add(seq) {
+      set.add(seq);
+      list = [...list, seq].slice(-1000);
+      sessionStorage.setItem(key, JSON.stringify(list));
+    },
+  };
+}
+
+// own: ownership() of the message, "mine", "spoof" or "other". A spoof (our
+// sender id on a message we never posted) is drawn as someone else's, with
+// a warning.
+function render(m, env, own, tag) {
   $("empty").hidden = true;
   const log = $("log");
   // Follow new messages only if the reader is already at the bottom.
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const parts = displayParts(env, tag);
   const el = messageElement({
     seq: m.seq,
-    from: env.from,
+    from: parts.name,
     body: env.body,
     at: env.at || m.received_at,
-    tag,
+    tag: parts.tag,
     bad: env.bad,
-    mine: !env.bad && env.sid === mySid,
+    mine: !env.bad && own === "mine",
+    spoof: !env.bad && own === "spoof",
     notice: env.from === NOTICE_FROM,
   });
   log.append(el);

@@ -41,7 +41,7 @@ func NewInvite() (InviteSecret, error) {
 
 func ParseInviteSecret(s string) (InviteSecret, error) {
 	var out InviteSecret
-	raw, err := b64.DecodeString(s)
+	raw, err := decodeB64(s)
 	if err != nil || len(raw) != SecretSize {
 		return out, errors.New("invalid invite secret")
 	}
@@ -80,7 +80,7 @@ func (k InviteSecret) Seal(room Secret) (string, error) {
 // Open recovers the room secret from a payload produced by Seal.
 func (k InviteSecret) Open(payload string) (Secret, error) {
 	var s Secret
-	raw, err := b64.DecodeString(payload)
+	raw, err := decodeB64(payload)
 	if err != nil || len(raw) < nonceSize {
 		return s, errors.New("malformed invite payload")
 	}
@@ -117,6 +117,9 @@ func ParseInviteLink(link string) (server string, k InviteSecret, err error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment == "" || !IsInviteLink(link) {
 		return "", k, errors.New("not a seitan invite link (expected https://host/i#secret)")
+	}
+	if err := checkScheme(u); err != nil {
+		return "", k, err
 	}
 	k, err = ParseInviteSecret(u.Fragment)
 	if err != nil {

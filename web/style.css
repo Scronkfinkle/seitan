@@ -375,6 +375,17 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
   font-size: 0.75rem;
   line-height: 1.4;
 }
+/* #12: someone posted with our sender id. */
+.msg .spoof {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 0 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
 
 /* Six hues kept clear of the lime (you) and amber (notices). */
 .who-0 { --who: #7cc2ff; }

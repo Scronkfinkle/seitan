@@ -16,7 +16,7 @@
           pname = "seitan";
           inherit version;
           src = pkgs.lib.cleanSource ./.;
-          vendorHash = "sha256-zmnMU7+J48/R6AE3paX2T/UwG/tZKLJU7atc7LTBAjY=";
+          vendorHash = "sha256-pd1q6reRDPdDkYEZOVZzNmRJaIPB0Fm/0gc6ZIykLak=";
           subPackages = [ "cmd/seitan" ];
           ldflags = [ "-s" "-w" "-X main.version=${version}" ];
           env.CGO_ENABLED = "0";

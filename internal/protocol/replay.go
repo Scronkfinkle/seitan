@@ -49,7 +49,7 @@ func NewReplayKey() (ReplayKey, error) {
 
 func ParseReplayKey(s string) (ReplayKey, error) {
 	var out ReplayKey
-	raw, err := b64.DecodeString(s)
+	raw, err := decodeB64(s)
 	if err != nil || len(raw) != SecretSize {
 		return out, errors.New("invalid replay key")
 	}
@@ -129,7 +129,7 @@ func (k ReplayKey) sealBytes(pt []byte) (string, error) {
 // Open decrypts and authenticates a replay ciphertext.
 func (k ReplayKey) Open(ct string) (Snapshot, error) {
 	var s Snapshot
-	raw, err := b64.DecodeString(ct)
+	raw, err := decodeB64(ct)
 	if err != nil || len(raw) < nonceSize {
 		return s, errors.New("malformed replay ciphertext")
 	}
@@ -141,11 +141,8 @@ func (k ReplayKey) Open(ct string) (Snapshot, error) {
 	if err != nil {
 		return s, ErrReplayUndecryptable
 	}
-	if err := json.Unmarshal(pt, &s); err != nil {
-		return s, fmt.Errorf("replay snapshot: %w", err)
-	}
-	if s.V != ReplayVersion {
-		return s, fmt.Errorf("replay snapshot version %d not supported", s.V)
+	if s, err = parseSnapshot(pt); err != nil {
+		return Snapshot{}, fmt.Errorf("replay snapshot: %w", err)
 	}
 	return s, nil
 }
@@ -172,6 +169,9 @@ func ParseReplayLink(link string) (server string, k ReplayKey, err error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment == "" || !IsReplayLink(link) {
 		return "", k, errors.New("not a seitan replay link (expected https://host/t#key)")
+	}
+	if err := checkScheme(u); err != nil {
+		return "", k, err
 	}
 	k, err = ParseReplayKey(u.Fragment)
 	if err != nil {

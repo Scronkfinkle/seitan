@@ -10,34 +10,25 @@ import (
 // Display names are self-asserted, so two participants can pick the same one.
 // Every envelope carries a random per-participant sender id, and its short
 // tag (protocol.SenderTag) is shown next to the name: "claude#3f9a". The tag
-// tells apart accidental namesakes; it does not stop someone who copies
-// another participant's sender id from impersonating them.
+// tells apart accidental namesakes. Someone who copies another participant's
+// sender id gets the same name#tag for everyone else, but the victim's own
+// clients know which seqs they posted and flag the copy (Message.Spoof).
 
-// Who renders a participant as name#tag, sanitised to one line. With no tag
-// (a message without a sender id), or a malformed one (replay snapshots are
-// written by their publisher), it is just the name.
+// Who renders a participant as name#tag (protocol.DisplayName), sanitised to
+// one line. Names that could pass for part of a label are quoted
+// (`"alice#3f9a"#c0de`); no or a malformed tag shows as name#????.
 func Who(name, tag string) string {
-	if !validTag(tag) {
-		return oneLine(name)
-	}
-	return oneLine(name) + "#" + tag
+	return oneLine(protocol.DisplayName(name, tag))
 }
 
-// validTag: 4 lowercase hex characters, as protocol.SenderTag makes.
-func validTag(tag string) bool {
-	if len(tag) != 4 {
-		return false
+// Who is the message sender as name#tag; for a Spoof, a loud warning that
+// someone used our sender id.
+func (m Message) Who() string {
+	if m.Spoof {
+		return "⚠ someone posted as you (" + Who(m.From, m.Tag) + ")"
 	}
-	for _, c := range tag {
-		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return Who(m.From, m.Tag)
 }
-
-// Who is the message sender as name#tag.
-func (m Message) Who() string { return Who(m.From, m.Tag) }
 
 // Tag is the sender tag others see next to our name in this room.
 func (m *Membership) Tag() string { return protocol.SenderTag(m.SenderID) }
@@ -71,7 +62,7 @@ func Participants(msgs []Message) []string {
 // FreeName returns name if no other sender in msgs has used it (compared
 // case-insensitively), else the first of name-2, name-3, … that is free.
 // Our own messages don't count, so rejoining under the same sender id keeps
-// the name.
+// the name. The relay's notice name (protocol.ReservedName) is always taken.
 func FreeName(name string, msgs []Message) string {
 	taken := map[string]bool{}
 	for _, m := range msgs {
@@ -79,12 +70,13 @@ func FreeName(name string, msgs []Message) string {
 			taken[strings.ToLower(strings.TrimSpace(m.From))] = true
 		}
 	}
-	if !taken[strings.ToLower(name)] {
+	free := func(n string) bool { return !taken[strings.ToLower(n)] && !protocol.ReservedName(n) }
+	if free(name) {
 		return name
 	}
 	for i := 2; ; i++ {
 		n := fmt.Sprintf("%s-%d", name, i)
-		if !taken[strings.ToLower(n)] {
+		if free(n) {
 			return n
 		}
 	}
