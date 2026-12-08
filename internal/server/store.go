@@ -33,23 +33,60 @@ var (
 	// Close-password failures; only reachable with the right access token.
 	ErrClosePasswordRequired = protocol.ErrClosePasswordRequired
 	ErrWrongClosePassword    = protocol.ErrWrongClosePassword
-	ErrCloseRateLimited      = errors.New("too many wrong close passwords; try again later")
+	ErrCloseRateLimited      = errors.New("too many wrong close passwords from your network; try again later")
+
+	// ErrTooManyWaiters: the room already has MaxWaitersPerRoom long-polls.
+	ErrTooManyWaiters = errors.New("too many clients waiting on this room; try again shortly")
 )
 
-// Failed close-password attempts allowed per room within CloseFailureWindow,
-// so participants can't guess the password online.
+// List responses are capped; clients page with after = the last seq.
 const (
-	MaxCloseFailures   = 10
-	CloseFailureWindow = 10 * time.Minute
+	MaxListMessages = protocol.MaxListMessages
+	MaxListBytes    = protocol.MaxListBytes
 )
+
+// Close-password guessing limits. Failures are counted per (room, client
+// network) so one participant can't lock the password holder out:
+//
+//   - Each client gets CloseFreeFailures wrong tries, then is locked out of
+//     closing for CloseLockoutBase, doubling with every further failure up to
+//     CloseLockoutMax. While locked out even the right token is refused
+//     (otherwise the lockout wouldn't slow guessing), but only for that client.
+//   - A client's record is forgotten CloseFailForget after its last failure
+//     once any lockout has run out.
+//   - Room-wide, CloseFailCeiling failures within CloseCeilingWindow mean the
+//     room is under distributed guessing: from then on there are no free tries,
+//     so every new client is locked out at its first wrong guess. The right
+//     token from a client without its own lockout still works.
+//   - At most CloseFailClients clients are tracked per room. Past that, new
+//     clients share one record (so a swarm can't evict its own lockouts by
+//     churning addresses); only then can others affect the holder.
+const (
+	CloseFreeFailures  = 5
+	CloseLockoutBase   = time.Minute
+	CloseLockoutMax    = 24 * time.Hour
+	CloseFailForget    = 24 * time.Hour
+	CloseFailCeiling   = 50
+	CloseCeilingWindow = time.Hour
+	CloseFailClients   = 256
+)
+
+// closeOverflow is the shared record for clients beyond CloseFailClients.
+const closeOverflow = "\x00overflow"
 
 type Limits struct {
 	MaxRooms           int
 	MaxMessagesPerRoom int
 	MaxRoomBytes       int
-	MaxTotalBytes      int
-	DefaultTTL         time.Duration
-	MaxTTL             time.Duration
+	// MaxTotalBytes caps all rooms' ciphertext together. Rooms live in
+	// memory, and Go's heap can reach about twice the live data, so keep it
+	// well under the process's memory budget (and set GOMEMLIMIT).
+	MaxTotalBytes int
+	DefaultTTL    time.Duration
+	MaxTTL        time.Duration
+	// MaxWaitersPerRoom caps simultaneous long-polls blocked on one room
+	// (every post wakes them all). Zero means the default.
+	MaxWaitersPerRoom int
 
 	// AllowNoExpiry lets clients create rooms that never expire
 	// (ttl_seconds = protocol.TTLNever). Off on the public relay.
@@ -70,9 +107,10 @@ var DefaultLimits = Limits{
 	MaxRooms:           10_000,
 	MaxMessagesPerRoom: 5_000,
 	MaxRoomBytes:       32 << 20,
-	MaxTotalBytes:      1 << 30,
+	MaxTotalBytes:      512 << 20,
 	DefaultTTL:         24 * time.Hour,
 	MaxTTL:             7 * 24 * time.Hour,
+	MaxWaitersPerRoom:  100,
 	MaxInvitesPerRoom:  100,
 	MaxInvites:         100_000,
 }
@@ -84,12 +122,23 @@ type room struct {
 	bytes     int
 	closed    bool   // only with Limits.KeepClosed
 	closeHash string // HashToken(close token); "" = anyone with access can close
-	// closeFails are recent wrong close-password attempts (rate limiting).
-	closeFails []time.Time
-	invites    map[string]struct{} // ids of this room's invites (incl. used ones)
+	// closeFails are the room's recent wrong close-password attempts (at most
+	// CloseFailCeiling); closeClients tracks them per client network.
+	closeFails   []time.Time
+	closeClients map[string]*closeFail
+	invites      map[string]struct{} // ids of this room's invites (incl. used ones)
 	// notify is closed (and replaced) whenever a message arrives or the room
 	// is closed or goes away, waking every long-poller.
 	notify chan struct{}
+	// waiters counts long-polls currently blocked on notify.
+	waiters int
+}
+
+// closeFail is one client's close-password failure record in one room.
+type closeFail struct {
+	fails int
+	last  time.Time // latest failure
+	until time.Time // locked out before this
 }
 
 // tombstone remembers a deleted room until its original expiry so other
@@ -128,6 +177,9 @@ func NewStore(l Limits) *Store {
 	}
 	if l.MaxInvites == 0 {
 		l.MaxInvites = DefaultLimits.MaxInvites
+	}
+	if l.MaxWaitersPerRoom == 0 {
+		l.MaxWaitersPerRoom = DefaultLimits.MaxWaitersPerRoom
 	}
 	return &Store{rooms: map[string]*room{}, closed: map[string]tombstone{}, invites: map[string]*invite{}, limits: l, now: time.Now}
 }
@@ -175,23 +227,27 @@ func (s *Store) Create(id, tokenHash, closeHash string, ttl time.Duration) (prot
 // For a deleted room it returns ErrClosed only if the token matches; a wrong
 // token gets the same answer as for a room that never existed. Rooms kept
 // readable after closing are returned normally with r.closed set.
+//
+// The token is hashed up front, whether or not the room exists, so response
+// time doesn't reveal which room ids are live.
 func (s *Store) authLocked(id, token string) (*room, error) {
+	h := protocol.HashToken(token)
 	r, ok := s.liveLocked(id)
 	if !ok {
-		if t, ok := s.tombstoneLocked(id); ok && tokenMatches(t.tokenHash, token) {
+		if t, ok := s.tombstoneLocked(id); ok && hashMatches(t.tokenHash, h) {
 			return nil, ErrClosed
 		}
 		return nil, ErrNotFound
 	}
-	if !tokenMatches(r.tokenHash, token) {
+	if !hashMatches(r.tokenHash, h) {
 		return nil, ErrForbidden
 	}
 	return r, nil
 }
 
-func tokenMatches(hash, token string) bool {
-	return subtle.ConstantTimeCompare([]byte(hash), []byte(protocol.HashToken(token))) == 1
-}
+func tokenMatches(hash, token string) bool { return hashMatches(hash, protocol.HashToken(token)) }
+
+func hashMatches(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 func (s *Store) tombstoneLocked(id string) (tombstone, bool) {
 	t, ok := s.closed[id]
@@ -270,9 +326,11 @@ func (s *Store) wakeLocked(r *room) {
 	r.notify = make(chan struct{})
 }
 
-// List returns messages with seq > after. If there are none and wait > 0, it
-// blocks until one arrives, the room closes or disappears, wait elapses, or
-// done fires.
+// List returns messages with seq > after: at most MaxListMessages of them,
+// and past the first, no more than MaxListBytes of ciphertext. More is set
+// when it stopped early; callers wanting everything ask again with after =
+// the last seq. If there are no messages and wait > 0, it blocks until one
+// arrives, the room closes or disappears, wait elapses, or done fires.
 //
 // For a room kept readable after closing (KeepClosed), remaining history is
 // returned with Closed set; once the caller has caught up, it gets ErrClosed,
@@ -291,36 +349,76 @@ func (s *Store) List(id, token string, after int64, wait time.Duration, done <-c
 			s.mu.Unlock()
 			return protocol.ListResponse{}, err
 		}
-		after = max(after, 0)
-		msgs := []protocol.StoredMessage{}
-		if after < int64(len(r.messages)) {
-			msgs = append(msgs, r.messages[after:]...)
-		}
+		msgs, more := page(r.messages, max(after, 0))
 		closed := r.closed // read under the lock; Delete may flip it concurrently
-		resp := protocol.ListResponse{Messages: msgs, ExpiresAt: r.expiresAt, NeverExpires: r.expiresAt.IsZero(), Closed: closed, CloseProtected: r.closeHash != ""}
-		notify := r.notify
-		s.mu.Unlock()
-
+		resp := protocol.ListResponse{Messages: msgs, ExpiresAt: r.expiresAt, NeverExpires: r.expiresAt.IsZero(), Closed: closed, CloseProtected: r.closeHash != "", More: more}
 		if closed && len(msgs) == 0 {
+			s.mu.Unlock()
 			return protocol.ListResponse{}, ErrClosed
 		}
 		if len(msgs) > 0 || wait <= 0 {
+			s.mu.Unlock()
 			return resp, nil
 		}
+		if r.waiters >= s.limits.MaxWaitersPerRoom {
+			s.mu.Unlock()
+			return protocol.ListResponse{}, ErrTooManyWaiters
+		}
+		r.waiters++
+		notify := r.notify
+		s.mu.Unlock()
+
+		var stop error
 		select {
 		case <-notify: // new message, or room closed/gone; loop to find out which
 		case <-timeout:
-			return resp, nil
+			stop = errTimeout
 		case <-done:
-			return resp, errors.New("client gone")
+			stop = errors.New("client gone")
+		}
+		s.mu.Lock()
+		r.waiters--
+		s.mu.Unlock()
+		if stop == errTimeout {
+			return resp, nil
+		}
+		if stop != nil {
+			return resp, stop
 		}
 	}
+}
+
+var errTimeout = errors.New("timeout")
+
+// page copies one list response's worth of messages after seq `after`.
+func page(all []protocol.StoredMessage, after int64) ([]protocol.StoredMessage, bool) {
+	if after >= int64(len(all)) {
+		return []protocol.StoredMessage{}, false
+	}
+	rest := all[after:]
+	n, size := 0, 0
+	for n < len(rest) && n < MaxListMessages {
+		size += len(rest[n].Ciphertext)
+		if n > 0 && size > MaxListBytes {
+			break
+		}
+		n++
+	}
+	return slices.Clone(rest[:n]), n < len(rest)
 }
 
 // Delete closes a room. By default the room and its messages are deleted and
 // a tombstone is left; with KeepClosed the room becomes read-only instead.
 // A room created with a close hash also needs the matching closeToken.
+// Wrong close tokens are rate limited per client (see CloseFreeFailures);
+// Delete counts them all as one anonymous client, DeleteFrom by caller.
 func (s *Store) Delete(id, token, closeToken string) error {
+	return s.DeleteFrom(id, token, closeToken, "")
+}
+
+// DeleteFrom is Delete for a caller identified by client (a rate-limit key
+// such as ratelimit.ClientIP).
+func (s *Store) DeleteFrom(id, token, closeToken, client string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.authLocked(id, token)
@@ -330,7 +428,7 @@ func (s *Store) Delete(id, token, closeToken string) error {
 	if r.closed {
 		return ErrClosed
 	}
-	if err := s.checkCloseLocked(r, closeToken); err != nil {
+	if err := s.checkCloseLocked(r, closeToken, client); err != nil {
 		return err
 	}
 	if s.limits.KeepClosed {
@@ -344,10 +442,11 @@ func (s *Store) Delete(id, token, closeToken string) error {
 	return nil
 }
 
-// checkCloseLocked enforces a room's close password, if it has one. While
-// the room is over its failure budget even the right token is refused, so
-// the limit can't be bypassed by guessing faster.
-func (s *Store) checkCloseLocked(r *room, closeToken string) error {
+// checkCloseLocked enforces a room's close password, if it has one, with the
+// per-client backoff described at CloseFreeFailures. While a client is
+// locked out even its right token is refused, so the limit can't be bypassed
+// by guessing faster; other clients are unaffected.
+func (s *Store) checkCloseLocked(r *room, closeToken, client string) error {
 	if r.closeHash == "" {
 		return nil
 	}
@@ -355,15 +454,49 @@ func (s *Store) checkCloseLocked(r *room, closeToken string) error {
 		return ErrClosePasswordRequired
 	}
 	now := s.now()
-	r.closeFails = slices.DeleteFunc(r.closeFails, func(t time.Time) bool { return !now.Before(t.Add(CloseFailureWindow)) })
-	if len(r.closeFails) >= MaxCloseFailures {
+	r.closeFails = slices.DeleteFunc(r.closeFails, func(t time.Time) bool { return !now.Before(t.Add(CloseCeilingWindow)) })
+	for k, c := range r.closeClients {
+		if !now.Before(c.until) && !now.Before(c.last.Add(CloseFailForget)) {
+			delete(r.closeClients, k)
+		}
+	}
+	c := r.closeClients[client]
+	if c == nil && len(r.closeClients) >= CloseFailClients {
+		client = closeOverflow
+		c = r.closeClients[client]
+	}
+	if c != nil && now.Before(c.until) {
 		return ErrCloseRateLimited
 	}
-	if !tokenMatches(r.closeHash, closeToken) {
-		r.closeFails = append(r.closeFails, now)
-		return ErrWrongClosePassword
+	if tokenMatches(r.closeHash, closeToken) {
+		return nil
 	}
-	return nil
+
+	r.closeFails = append(r.closeFails, now)
+	if len(r.closeFails) > CloseFailCeiling {
+		r.closeFails = slices.Delete(r.closeFails, 0, len(r.closeFails)-CloseFailCeiling)
+	}
+	if c == nil {
+		if r.closeClients == nil {
+			r.closeClients = map[string]*closeFail{}
+		}
+		c = &closeFail{}
+		r.closeClients[client] = c
+	}
+	c.fails++
+	c.last = now
+	free := CloseFreeFailures
+	if len(r.closeFails) >= CloseFailCeiling {
+		free = 0 // distributed guessing: no free tries for anyone
+	}
+	if over := c.fails - free; over > 0 {
+		lock := CloseLockoutMax
+		if over <= 20 {
+			lock = min(CloseLockoutBase<<(over-1), CloseLockoutMax)
+		}
+		c.until = now.Add(lock)
+	}
+	return ErrWrongClosePassword
 }
 
 // Sweep drops expired rooms and tombstones. Run periodically.

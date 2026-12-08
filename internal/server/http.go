@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +52,29 @@ type Options struct {
 	Replays        ReplayLimits
 	ReplayDir      string
 	ReplaysPerHour int
+
+	// IPv6Prefix is how many leading bits of an IPv6 address identify one
+	// client for every per-IP limit (default 64; IPv4 uses the full address).
+	IPv6Prefix int
+	// PostsPerSecond and PostBurst limit posting per (room, client IP)
+	// (defaults 5/s, bursts of 50).
+	PostsPerSecond float64
+	PostBurst      int
+	// PostBytesPerHour is each client IP's budget of posted ciphertext,
+	// across all rooms (default 32 MiB).
+	PostBytesPerHour int
+	// ListsPerIP caps simultaneous message reads and long-polls per client
+	// IP (default 20).
+	ListsPerIP int
 }
+
+// Defaults for the per-client limits in Options.
+const (
+	DefaultPostsPerSecond   = 5
+	DefaultPostBurst        = 50
+	DefaultPostBytesPerHour = 32 << 20
+	DefaultListsPerIP       = 20
+)
 
 type Server struct {
 	store *Store
@@ -60,6 +84,11 @@ type Server struct {
 	inviteRL *ratelimit.Limiter
 	replays  *ReplayStore
 	replayRL *ratelimit.Limiter
+	// postRL limits posts per room and client; postBytes is each client's
+	// byte budget; lists caps each client's in-flight reads.
+	postRL    *ratelimit.Bucket
+	postBytes *ratelimit.Bucket
+	lists     *ratelimit.Concurrency
 	// remote serves the hosted (not end-to-end encrypted) MCP endpoint and
 	// its OAuth authorization server.
 	remote *remotemcp.Handler
@@ -78,6 +107,27 @@ func New(opts Options) (*Server, error) {
 	if opts.PublicURL == "" {
 		opts.PublicURL = "http://localhost:8080"
 	}
+	if opts.IPv6Prefix == 0 {
+		opts.IPv6Prefix = ratelimit.DefaultIPv6Prefix
+	}
+	if opts.IPv6Prefix < 1 || opts.IPv6Prefix > 128 {
+		return nil, fmt.Errorf("IPv6 prefix must be 1..128, got %d", opts.IPv6Prefix)
+	}
+	if opts.PostsPerSecond == 0 {
+		opts.PostsPerSecond = DefaultPostsPerSecond
+	}
+	if opts.PostBurst == 0 {
+		opts.PostBurst = DefaultPostBurst
+	}
+	if opts.PostBytesPerHour == 0 {
+		opts.PostBytesPerHour = DefaultPostBytesPerHour
+	}
+	if opts.ListsPerIP == 0 {
+		opts.ListsPerIP = DefaultListsPerIP
+	}
+	if opts.PostsPerSecond < 0 || opts.PostBurst < 1 || opts.PostBytesPerHour < protocol.MaxCiphertext || opts.ListsPerIP < 1 {
+		return nil, fmt.Errorf("post and list limits must be positive, and the hourly post byte budget at least one maximal message (%d)", protocol.MaxCiphertext)
+	}
 	replays, err := NewReplayStore(opts.Replays, opts.ReplayDir)
 	if err != nil {
 		return nil, err
@@ -88,6 +138,11 @@ func New(opts Options) (*Server, error) {
 		inviteRL: ratelimit.New(opts.InvitesPerHour, time.Hour),
 		replays:  replays,
 		replayRL: ratelimit.New(opts.ReplaysPerHour, time.Hour),
+		// Both buckets start full: the byte budget allows its whole hour at
+		// once, then refills continuously.
+		postRL:    ratelimit.NewBucket(opts.PostsPerSecond, float64(opts.PostBurst)),
+		postBytes: ratelimit.NewBucket(float64(opts.PostBytesPerHour)/3600, float64(opts.PostBytesPerHour)),
+		lists:     ratelimit.NewConcurrency(opts.ListsPerIP),
 	}
 	ro := opts.Remote
 	ro.PublicURL, ro.Version, ro.ClientIP = opts.PublicURL, opts.Version, s.clientIP
@@ -120,6 +175,8 @@ func (s *Server) Run(done <-chan struct{}) {
 			s.inviteRL.Sweep()
 			s.replays.Sweep()
 			s.replayRL.Sweep()
+			s.postRL.Sweep()
+			s.postBytes.Sweep()
 			s.remote.Sweep()
 		case <-done:
 			return
@@ -203,12 +260,29 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	// The message rate is checked before reading the body.
+	if !s.postRL.Allow(r.PathValue("id") + " " + ip) {
+		w.Header().Set("Retry-After", "1")
+		httpErr(w, http.StatusTooManyRequests, fmt.Sprintf("posting too fast: at most %g messages per second per room (bursts of %d); slow down", s.opts.PostsPerSecond, s.opts.PostBurst))
+		return
+	}
+	const tooLarge = "message too large: max " + protocol.MaxBodyText
 	var req protocol.PostRequest
-	if !readJSON(w, r, &req, protocol.MaxCiphertext+1<<10) {
+	if !readJSONLimit(w, r, &req, protocol.MaxCiphertext+1<<10, tooLarge) {
 		return
 	}
 	if req.Ciphertext == "" {
 		httpErr(w, http.StatusBadRequest, "empty ciphertext")
+		return
+	}
+	if len(req.Ciphertext) > protocol.MaxCiphertext {
+		httpErr(w, http.StatusRequestEntityTooLarge, tooLarge)
+		return
+	}
+	if !s.postBytes.AllowN(ip, float64(len(req.Ciphertext))) {
+		w.Header().Set("Retry-After", "60")
+		httpErr(w, http.StatusTooManyRequests, fmt.Sprintf("too much posted: at most %d MiB of messages per hour from your network; try later", s.opts.PostBytesPerHour>>20))
 		return
 	}
 	seq, err := s.store.Post(r.PathValue("id"), bearer(r), req.Ciphertext)
@@ -224,6 +298,13 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
 	waitSec, _ := strconv.Atoi(q.Get("wait"))
 	wait := min(time.Duration(waitSec)*time.Second, MaxWait)
+	ip := s.clientIP(r)
+	if !s.lists.Acquire(ip) {
+		w.Header().Set("Retry-After", "1")
+		httpErr(w, http.StatusTooManyRequests, "too many simultaneous reads from your network; try again shortly")
+		return
+	}
+	defer s.lists.Release(ip) // held until the response is written
 	resp, err := s.store.List(r.PathValue("id"), bearer(r), after, wait, r.Context().Done())
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -232,11 +313,39 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeList(w, resp)
+}
+
+// writeList writes a ListResponse like writeJSON does, but encodes one
+// message at a time so the whole response is never buffered at once.
+func writeList(w http.ResponseWriter, resp protocol.ListResponse) {
+	const open = `{"messages":[`
+	msgs := resp.Messages
+	resp.Messages = []protocol.StoredMessage{}
+	tail, err := json.Marshal(resp) // {"messages":[],...}
+	if err != nil || !bytes.HasPrefix(tail, []byte(open+"]")) {
+		resp.Messages = msgs
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	bw := bufio.NewWriterSize(w, 32<<10)
+	bw.WriteString(open)
+	for i, m := range msgs {
+		if i > 0 {
+			bw.WriteByte(',')
+		}
+		b, _ := json.Marshal(m)
+		bw.Write(b)
+	}
+	bw.Write(tail[len(open):])
+	bw.WriteByte('\n')
+	bw.Flush()
 }
 
 func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.Delete(r.PathValue("id"), bearer(r), r.Header.Get(protocol.CloseTokenHeader)); err != nil {
+	if err := s.store.DeleteFrom(r.PathValue("id"), bearer(r), r.Header.Get(protocol.CloseTokenHeader), s.clientIP(r)); err != nil {
 		storeErr(w, err)
 		return
 	}
@@ -322,12 +431,12 @@ func (s *Server) createReplay(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	var req protocol.CreateReplayRequest
-	if !readJSON(w, r, &req, int64(s.replays.Limits().MaxBytes)+4<<10) {
-		return
-	}
 	if !s.replayRL.Allow(s.clientIP(r)) {
 		httpErr(w, http.StatusTooManyRequests, "too many replays published, try later")
+		return
+	}
+	var req protocol.CreateReplayRequest
+	if !readJSON(w, r, &req, int64(s.replays.Limits().MaxBytes)+4<<10) {
 		return
 	}
 	info, err := s.replays.Put(req.ReplayID, req.Ciphertext, req.DeleteHash, req.TTLSeconds)
@@ -376,15 +485,23 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-func (s *Server) clientIP(r *http.Request) string { return ratelimit.ClientIP(r, s.opts.TrustProxy) }
+// clientIP is the request's rate-limit key: IPv4 address or IPv6 prefix.
+func (s *Server) clientIP(r *http.Request) string {
+	return ratelimit.ClientKey(r, s.opts.TrustProxy, s.opts.IPv6Prefix)
+}
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	return readJSONLimit(w, r, v, limit, "request too large")
+}
+
+// readJSONLimit is readJSON with the error text for an oversized body.
+func readJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64, tooLarge string) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			httpErr(w, http.StatusRequestEntityTooLarge, "request too large")
+			httpErr(w, http.StatusRequestEntityTooLarge, tooLarge)
 		} else {
 			httpErr(w, http.StatusBadRequest, "invalid JSON body")
 		}
@@ -421,7 +538,7 @@ func storeErr(w http.ResponseWriter, err error) {
 	// Close-password errors only happen after the access token checked out.
 	case errors.Is(err, ErrClosePasswordRequired), errors.Is(err, ErrWrongClosePassword):
 		httpErr(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, ErrCloseRateLimited):
+	case errors.Is(err, ErrCloseRateLimited), errors.Is(err, ErrTooManyWaiters):
 		httpErr(w, http.StatusTooManyRequests, err.Error())
 	default:
 		slog.Error("store", "err", err)

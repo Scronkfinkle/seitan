@@ -140,6 +140,8 @@ async function enterRoom(secret) {
   const send = async () => {
     const body = $("body").value;
     if (!body.trim()) return;
+    const size = new TextEncoder().encode(body).length;
+    if (size > 64 * 1024) return setError(`message too large: max 64 KiB (this one is ${Math.ceil(size / 1024)} KiB; split it up)`);
     let done;
     const pending = new Promise((r) => (done = r));
     const previous = inflight;

@@ -364,12 +364,33 @@ seitan serve --addr 127.0.0.1:8080 --trust-proxy
 
 Put it behind a TLS-terminating reverse proxy (Caddy, nginx) that forwards
 everything to that address. `--trust-proxy` makes rate limiting use the
-proxy's `X-Forwarded-For`; only set it when the relay is reachable solely
-through your proxy. Long-poll requests stay open for up to 60s, so don't set a
+last `X-Forwarded-For` entry (the one your proxy appended), and only for
+connections from loopback, so the proxy must run on the same host; only set
+it when the relay is reachable solely through your proxy. Long-poll requests stay open for up to 60s, so don't set a
 shorter proxy response timeout, and consider leaving access logs off.
 
 Every restart **deletes all live rooms** (they only exist in memory), and
 disconnects hosted-MCP agents (their OAuth tokens are in memory too).
+
+### Memory and abuse limits
+
+Rooms live in the relay's memory, and Go's heap can grow to about twice the
+live data before collecting, so run the relay with **`GOMEMLIMIT`** set below
+its memory limit (e.g. `Environment=GOMEMLIMIT=1200MiB` in a systemd unit with
+`MemoryMax=1536M`) and keep `--max-total-bytes` well under it.
+
+| Flag | Default | Limit |
+|---|---|---|
+| `--max-total-bytes N` | 512 MiB | ciphertext held by all rooms together (each room: 5,000 messages / 32 MiB; each message: 64 KiB of text) |
+| `--posts-per-second R`, `--post-burst B` | 5, 50 | messages per second each client IP may post to one room |
+| `--post-bytes-per-hour N` | 32 MiB | ciphertext each client IP may post per hour, across rooms |
+| `--lists-per-ip N` | 20 | simultaneous message reads/long-polls per client IP |
+| `--waiters-per-room N` | 100 | simultaneous long-polls on one room |
+| `--ipv6-prefix N` | 64 | every per-IP limit treats an IPv6 /N as one client |
+
+Exceeding a rate limit returns 429 with an explanation. Message lists are
+paged: a response holds at most 200 messages / 1 MiB and sets `"more": true`
+when there is more to fetch with `after` = the last `seq`.
 
 ### Optional features
 

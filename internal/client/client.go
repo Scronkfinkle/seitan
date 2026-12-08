@@ -176,6 +176,9 @@ func (c *Conn) Create(ctx context.Context, ttl time.Duration, closePassword stri
 	return info, err
 }
 
+// ErrTooLarge: a message body over protocol.MaxBody.
+var ErrTooLarge = fmt.Errorf("message too large: max %s", protocol.MaxBodyText)
+
 // ErrReservedName: nobody may post as the relay's notice sender.
 var ErrReservedName = fmt.Errorf("the name %q is reserved for relay notices; pick another name", protocol.RelayNoticeFrom)
 
@@ -189,6 +192,9 @@ var ErrReservedName = fmt.Errorf("the name %q is reserved for relay notices; pic
 func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
 	if c.Alias != "" && protocol.ReservedName(c.Name) {
 		return 0, ErrReservedName
+	}
+	if len(body) > protocol.MaxBody {
+		return 0, fmt.Errorf("%w (this one is %d bytes; split it up)", ErrTooLarge, len(body))
 	}
 	ct, err := c.Secret.Seal(protocol.Envelope{SenderID: c.SenderID, From: c.Name, Body: body, SentAt: time.Now().UTC()})
 	if err != nil {
@@ -207,14 +213,37 @@ func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
 	return res.Seq, nil
 }
 
-// List fetches and decrypts messages after seq, long-polling up to wait.
-func (c *Conn) List(ctx context.Context, after int64, wait time.Duration) ([]Message, time.Time, error) {
+// ListPage fetches one page of messages after seq (the relay caps each
+// response; see protocol.MaxListMessages), long-polling up to wait if there
+// are none. The raw response's More says whether another page follows.
+func (c *Conn) ListPage(ctx context.Context, after int64, wait time.Duration) (protocol.ListResponse, error) {
 	var res protocol.ListResponse
 	q := url.Values{"after": {fmt.Sprint(after)}, "wait": {fmt.Sprint(int(wait.Seconds()))}}
-	if err := c.do(ctx, "GET", "/messages?"+q.Encode(), nil, &res); err != nil {
+	err := c.do(ctx, "GET", "/messages?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// List fetches and decrypts every message after seq, long-polling up to
+// wait for the first; it pages through the relay's capped responses until
+// none are left.
+func (c *Conn) List(ctx context.Context, after int64, wait time.Duration) ([]Message, time.Time, error) {
+	res, err := c.ListPage(ctx, after, wait)
+	if err != nil {
 		return nil, time.Time{}, err
 	}
-	return DecryptPosted(c.Secret, c.SenderID, c.isPosted, res.Messages), res.ExpiresAt, nil
+	all := res.Messages
+	for res.More && len(res.Messages) > 0 {
+		if res, err = c.ListPage(ctx, res.Messages[len(res.Messages)-1].Seq, 0); err != nil {
+			return nil, time.Time{}, err
+		}
+		all = append(all, res.Messages...)
+	}
+	return DecryptPosted(c.Secret, c.SenderID, c.isPosted, all), res.ExpiresAt, nil
+}
+
+// ListAll fetches and decrypts the whole history after seq without waiting.
+func (c *Conn) ListAll(ctx context.Context, after int64) ([]Message, time.Time, error) {
+	return c.List(ctx, after, 0)
 }
 
 // WaitOthers long-polls until at least one message not sent by us arrives

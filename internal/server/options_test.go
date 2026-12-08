@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -23,31 +24,97 @@ func clock(s *Store) func(time.Duration) {
 	return func(d time.Duration) { now = now.Add(d) }
 }
 
-// Failed close-password attempts are forgotten after CloseFailureWindow.
-func TestCloseFailureWindow(t *testing.T) {
-	s := NewStore(DefaultLimits)
-	advance := clock(s)
+func protectedStoreRoom(t *testing.T, s *Store) (id, tok, right string) {
+	t.Helper()
 	sec, _ := protocol.NewSecret()
-	id, tok := sec.RoomID(), sec.AccessToken()
-	right := protocol.CloseToken("pw", id)
-	if _, err := s.Create(id, protocol.HashToken(tok), protocol.HashToken(right), time.Hour); err != nil {
+	id, tok = sec.RoomID(), sec.AccessToken()
+	right = protocol.CloseToken("pw", id)
+	if _, err := s.Create(id, protocol.HashToken(tok), protocol.HashToken(right), 7*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	for range MaxCloseFailures {
-		if err := s.Delete(id, tok, "guess"); !errors.Is(err, ErrWrongClosePassword) {
+	return id, tok, right
+}
+
+// Close-password failures back off exponentially per client, and a locked
+// out client doesn't affect anyone else.
+func TestCloseBackoffPerClient(t *testing.T) {
+	s := NewStore(DefaultLimits)
+	advance := clock(s)
+	id, tok, right := protectedStoreRoom(t, s)
+	for i := range CloseFreeFailures {
+		if err := s.DeleteFrom(id, tok, "guess", "mallory"); !errors.Is(err, ErrWrongClosePassword) {
+			t.Fatalf("free guess %d: %v", i, err)
+		}
+	}
+	// The next failure locks mallory out for CloseLockoutBase, then 2x, 4x...
+	lock := CloseLockoutBase
+	for range 4 {
+		if err := s.DeleteFrom(id, tok, "guess", "mallory"); !errors.Is(err, ErrWrongClosePassword) {
 			t.Fatalf("guess: %v", err)
 		}
+		if err := s.DeleteFrom(id, tok, right, "mallory"); !errors.Is(err, ErrCloseRateLimited) {
+			t.Fatalf("locked out, right token: %v", err)
+		}
+		advance(lock - time.Second)
+		if err := s.DeleteFrom(id, tok, "guess", "mallory"); !errors.Is(err, ErrCloseRateLimited) {
+			t.Fatalf("still locked out after %v: %v", lock-time.Second, err)
+		}
+		advance(time.Second)
+		lock *= 2
+	}
+	// Meanwhile the holder, from elsewhere, is unaffected.
+	if err := s.DeleteFrom(id, tok, right, "holder"); err != nil {
+		t.Fatalf("holder: %v", err)
+	}
+}
+
+// Many clients guessing (more than CloseFailCeiling failures within an hour)
+// lose their free tries, but the right token from a client without its own
+// lockout still closes the room.
+func TestCloseCeilingKeepsRightTokenWorking(t *testing.T) {
+	s := NewStore(DefaultLimits)
+	clock(s)
+	id, tok, right := protectedStoreRoom(t, s)
+	if err := s.DeleteFrom(id, tok, "typo", "holder"); !errors.Is(err, ErrWrongClosePassword) {
+		t.Fatal(err)
+	}
+	for i := range CloseFailCeiling {
+		s.DeleteFrom(id, tok, "guess", fmt.Sprint("bot", i))
+	}
+	if err := s.DeleteFrom(id, tok, "guess", "fresh"); !errors.Is(err, ErrWrongClosePassword) {
+		t.Fatalf("fresh guess: %v", err)
+	}
+	if err := s.DeleteFrom(id, tok, "guess", "fresh"); !errors.Is(err, ErrCloseRateLimited) {
+		t.Fatalf("no free tries under attack: %v", err)
+	}
+	// The holder had typed it wrong once before; still allowed.
+	if err := s.DeleteFrom(id, tok, right, "holder"); err != nil {
+		t.Fatalf("holder under attack: %v", err)
+	}
+}
+
+// A swarm of clients beyond CloseFailClients shares one record, so churning
+// addresses can't evict their own lockouts.
+func TestCloseClientsOverflow(t *testing.T) {
+	s := NewStore(DefaultLimits)
+	advance := clock(s)
+	id, tok, right := protectedStoreRoom(t, s)
+	for i := range CloseFailClients {
+		s.DeleteFrom(id, tok, "guess", fmt.Sprint("bot", i))
 		advance(time.Second)
 	}
-	if err := s.Delete(id, tok, right); !errors.Is(err, ErrCloseRateLimited) {
-		t.Fatalf("over budget: %v", err)
+	s.DeleteFrom(id, tok, "guess", "extra-1") // ceiling reached: overflow record locks at once
+	if err := s.DeleteFrom(id, tok, "guess", "extra-2"); !errors.Is(err, ErrCloseRateLimited) {
+		t.Fatalf("overflow client: %v", err)
 	}
-	advance(CloseFailureWindow - 5*time.Second) // the first few failures age out
-	if err := s.Delete(id, tok, "guess"); !errors.Is(err, ErrWrongClosePassword) {
-		t.Fatalf("after window: %v", err)
+	// A tracked client keeps its own record.
+	if err := s.DeleteFrom(id, tok, right, fmt.Sprint("bot", CloseFailClients-1)); !errors.Is(err, ErrCloseRateLimited) {
+		t.Fatalf("tracked locked client: %v", err)
 	}
-	if err := s.Delete(id, tok, right); err != nil {
-		t.Fatalf("right token after window: %v", err)
+	// Records are forgotten once idle long enough.
+	advance(CloseFailForget + CloseLockoutMax)
+	if err := s.DeleteFrom(id, tok, right, "holder"); err != nil {
+		t.Fatalf("after forgetting: %v", err)
 	}
 }
 
