@@ -60,12 +60,32 @@ export async function deriveKeys(secretB64) {
   };
 }
 
+/** Lowercase hex SHA-256 of a token string: what the relay stores (protocol.HashToken). */
+export async function hashToken(token) {
+  return [...new Uint8Array(await subtle.digest("SHA-256", enc.encode(token)))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Close token for a room's close password (protocol.CloseToken):
+ * base64url(PBKDF2-HMAC-SHA256(password, "seitan/v1/close:" + roomId, 210000, 32 bytes)).
+ * The password never leaves the browser; the relay stores hashToken(closeToken).
+ */
+export async function closeToken(password, roomId) {
+  const key = await subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(`seitan/v1/close:${roomId}`), iterations: 210000 },
+    key,
+    256,
+  );
+  return b64url(new Uint8Array(bits));
+}
+
 /** Derive everything a client needs from the base64url room secret. */
 export async function openRoom(secretB64) {
   const { roomId, accessToken, messageKey } = await deriveKeys(secretB64);
-  const tokenHash = [...new Uint8Array(await subtle.digest("SHA-256", enc.encode(accessToken)))]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const tokenHash = await hashToken(accessToken);
   const aesKey = await subtle.importKey("raw", unb64url(messageKey), "AES-GCM", false, ["encrypt", "decrypt"]);
   const aad = enc.encode(roomId);
 
@@ -178,12 +198,16 @@ export function api(base, room) {
     throw err;
   }
   return {
-    create: (ttlSeconds) =>
-      fetch(url(""), {
+    /** Create the room. A non-empty closePassword makes closing it require that password. */
+    async create(ttlSeconds, closePassword = "") {
+      const body = { token_hash: room.tokenHash, ttl_seconds: ttlSeconds };
+      if (closePassword) body.close_hash = await hashToken(await closeToken(closePassword, room.roomId));
+      return fetch(url(""), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token_hash: room.tokenHash, ttl_seconds: ttlSeconds }),
-      }).then(check),
+        body: JSON.stringify(body),
+      }).then(check);
+    },
     post: (ciphertext) =>
       fetch(url("/messages"), {
         method: "POST",
@@ -192,7 +216,16 @@ export function api(base, room) {
       }).then(check),
     list: (after, wait, signal) =>
       fetch(url(`/messages?after=${after}&wait=${wait}`), { headers: auth, signal }).then(check),
-    close: () => fetch(url(""), { method: "DELETE", headers: auth }).then(check),
+    /**
+     * Close the room for everyone. Rooms with a close password need it:
+     * without it the relay answers 403 (err.status), 429 after too many
+     * wrong guesses.
+     */
+    async close(closePassword = "") {
+      const headers = { ...auth };
+      if (closePassword) headers["Seitan-Close-Token"] = await closeToken(closePassword, room.roomId);
+      return fetch(url(""), { method: "DELETE", headers }).then(check);
+    },
     /**
      * Create an invite for this room. `secret` is the base64url room secret.
      * Returns { link, info } where info is the relay's InviteInfo.

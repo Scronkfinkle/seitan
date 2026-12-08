@@ -89,7 +89,7 @@ func newFixture(t *testing.T, ro remotemcp.Options) *fixture {
 
 func (f *fixture) newRoom() protocol.Secret {
 	sec, _ := protocol.NewSecret()
-	if _, err := f.store.Create(sec.RoomID(), protocol.HashToken(sec.AccessToken()), time.Hour); err != nil {
+	if _, err := f.store.Create(sec.RoomID(), protocol.HashToken(sec.AccessToken()), "", time.Hour); err != nil {
 		f.t.Fatal(err)
 	}
 	return sec
@@ -519,7 +519,7 @@ func TestSDKClientFlow(t *testing.T) {
 	f.checkNoSecrets(f.secret, tok.AccessToken)
 
 	// Closing the room revokes the token.
-	if err := f.store.Delete(f.secret.RoomID(), f.secret.AccessToken()); err != nil {
+	if err := f.store.Delete(f.secret.RoomID(), f.secret.AccessToken(), ""); err != nil {
 		t.Fatal(err)
 	}
 	res, _ := f.do("POST", "/mcp", "application/json", `{"jsonrpc":"2.0","id":9,"method":"tools/list"}`,
@@ -613,7 +613,7 @@ func TestTokenRejections(t *testing.T) {
 		t.Errorf("deny: %d %v", res.StatusCode, out)
 	}
 
-	if err := f.store.Delete(k.RoomID, k.AccessToken); err != nil {
+	if err := f.store.Delete(k.RoomID, k.AccessToken, ""); err != nil {
 		t.Fatal(err)
 	}
 	if res, out := f.postJSON("/oauth/approve", f.approveReq(cid, c, k, "")); res.StatusCode != 400 || !strings.Contains(out["error_description"].(string), "closed") {
@@ -685,7 +685,7 @@ func TestToolsPerGrant(t *testing.T) {
 		t.Fatalf("room_wait returned early: %v", err)
 	default:
 	}
-	if err := f.store.Delete(f.secret.RoomID(), f.secret.AccessToken()); err != nil {
+	if err := f.store.Delete(f.secret.RoomID(), f.secret.AccessToken(), ""); err != nil {
 		t.Fatal(err)
 	}
 	select {

@@ -47,18 +47,34 @@ if (location.hash.length > 1) {
       $("create-form").elements.ttl.append(opt);
     })
     .catch(() => {});
+  // Collapsing the close-password section means "no close password".
+  $("closepw").addEventListener("toggle", () => {
+    if (!$("closepw").open) $("closepw-1").value = $("closepw-2").value = "";
+    else $("closepw-1").focus();
+  });
   $("create-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const ttl = Number(new FormData(e.target).get("ttl"));
+    $("create-error").hidden = true;
+    const closePassword = $("closepw").open ? $("closepw-1").value : "";
+    if (closePassword !== ($("closepw").open ? $("closepw-2").value : "")) {
+      $("create-error").textContent = "The close passwords don't match.";
+      $("create-error").hidden = false;
+      return;
+    }
+    const submit = e.target.querySelector("button[type=submit]");
+    submit.disabled = true;
     try {
       const secret = newSecret();
-      await api(origin, await openRoom(secret)).create(ttl);
+      await api(origin, await openRoom(secret)).create(ttl, closePassword);
       location.hash = secret;
       $("create").hidden = true;
       await enterRoom(secret);
     } catch (err) {
       $("create-error").textContent = err.message;
       $("create-error").hidden = false;
+    } finally {
+      submit.disabled = false;
     }
   });
 }
@@ -106,11 +122,19 @@ async function enterRoom(secret) {
   $("body").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
   });
+  // Rooms with a close password (close_protected in list responses) ask for
+  // it inline; others keep the plain confirm dialog.
+  let closeProtected = false;
+  const closer = closePanel(client, () => gone("Room closed."));
   $("close").addEventListener("click", async () => {
+    if (closeProtected) return closer.open();
     if (!confirm("Close this room for everyone? Messages are deleted from the server immediately.")) return;
     try {
       await client.close();
-    } catch {}
+    } catch (err) {
+      // Protected after all (we hadn't heard yet): ask for the password.
+      if (err.status === 403) return ((closeProtected = true), closer.open());
+    }
     gone("Room closed.");
   });
 
@@ -119,13 +143,19 @@ async function enterRoom(secret) {
   function gone(msg) {
     alive = false;
     inviter.stop();
+    closer.close();
     setError(msg);
     $("composer").querySelectorAll("button, textarea, input").forEach((el) => (el.disabled = true));
   }
 
+  let first = true;
   while (alive) {
     try {
-      const res = await client.list(after, 50);
+      // The first request returns at once, so expiry and close_protected
+      // show up even in an empty room; after that, long-poll.
+      const res = await client.list(after, first ? 0 : 50);
+      first = false;
+      closeProtected = !!res.close_protected;
       $("expiry").textContent = res.never_expires
         ? "never expires"
         : `expires ${relTime(new Date(res.expires_at))}`;
@@ -134,6 +164,7 @@ async function enterRoom(secret) {
         render(m, await decrypt(room, m), sid);
       }
     } catch (err) {
+      if (!alive) break; // we closed it ourselves; keep that message
       if (err.status === 410) {
         gone("Room was closed by a participant.");
         break;
@@ -146,6 +177,59 @@ async function enterRoom(secret) {
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
+}
+
+// closePanel drives the inline close-password prompt (#close-confirm) for
+// rooms with a close password. The password is turned into a close token in
+// this browser; only the token goes to the relay.
+function closePanel(client, onClosed) {
+  const panel = $("close-confirm");
+  const input = $("close-pw");
+  const go = $("close-go");
+  const showError = (msg) => {
+    $("close-error").textContent = msg ?? "";
+    $("close-error").hidden = !msg;
+  };
+  const open = () => {
+    panel.hidden = false;
+    $("close").hidden = true;
+    showError(null);
+    input.focus();
+  };
+  const close = () => {
+    panel.hidden = true;
+    $("close").hidden = false;
+    input.value = "";
+    showError(null);
+  };
+  const submit = async () => {
+    if (!input.value) return showError("Enter the close password.");
+    go.disabled = true;
+    showError(null);
+    try {
+      await client.close(input.value);
+      close();
+      onClosed();
+    } catch (err) {
+      if (err.status === 410 || err.status === 404) {
+        close();
+        onClosed();
+        return;
+      }
+      showError(err.status === 403 ? "Wrong close password." : err.message);
+      input.select();
+    } finally {
+      go.disabled = false;
+    }
+  };
+  go.addEventListener("click", submit);
+  $("close-cancel").addEventListener("click", close);
+  // Keep Enter from submitting the composer (which would send a message).
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") (e.preventDefault(), submit());
+    else if (e.key === "Escape") (e.preventDefault(), close(), $("close").focus());
+  });
+  return { open, close };
 }
 
 // invitePanel returns a handler that creates an invite of the kind picked in

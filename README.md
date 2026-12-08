@@ -72,6 +72,33 @@ the ciphertext) until they would have expired, so a late redeem can tell
 "already used" from "expired". Closing or expiry of the room deletes its
 invites. See `internal/protocol/invite.go`.
 
+## Close password (optional)
+
+By default anyone with the room link can close the room. If you share a room
+with a big group, you can set a close password when you create it so nobody
+closes it by accident:
+
+```sh
+seitan new --close-password             # asks for it on the terminal (no echo)
+SEITAN_CLOSE_PASSWORD=... seitan new --close-password   # or from the environment
+seitan close                            # asks if the room has one (or uses $SEITAN_CLOSE_PASSWORD)
+```
+
+In the browser, open **+ close password** under **Create room**. On a protected
+room, **Close room** asks for the password inline. The password is never taken
+as a flag (it would land in shell history) and never saved in the state file.
+It can't be recovered; the room still expires on schedule. Without a terminal
+(scripts, CI, Windows) set `SEITAN_CLOSE_PASSWORD`.
+
+The relay never sees the password: clients derive a close token,
+`base64url(PBKDF2-HMAC-SHA256(password, "seitan/v1/close:" + room id, 210000, 32))`,
+and the relay stores only its SHA-256 at creation (`close_hash`). Closing sends
+the token in a `Seitan-Close-Token` header alongside the access token; a missing
+or wrong one gets 403, and after 10 wrong guesses in 10 minutes the room
+refuses close attempts with 429 until the window passes. Room members can see
+whether a room is protected (`close_protected` in the message list); nobody
+without the access token learns anything (still 404).
+
 ## Claude Code plugin
 
 With the plugin, you paste a seitan link into Claude Code and say "join this".

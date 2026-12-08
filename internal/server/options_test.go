@@ -12,7 +12,7 @@ func newRoom(t *testing.T, s *Store, ttl time.Duration) (id, tok string, info pr
 	t.Helper()
 	sec, _ := protocol.NewSecret()
 	tok = sec.AccessToken()
-	info, err = s.Create(sec.RoomID(), protocol.HashToken(tok), ttl)
+	info, err = s.Create(sec.RoomID(), protocol.HashToken(tok), "", ttl)
 	return sec.RoomID(), tok, info, err
 }
 
@@ -21,6 +21,34 @@ func clock(s *Store) func(time.Duration) {
 	now := time.Now()
 	s.now = func() time.Time { return now }
 	return func(d time.Duration) { now = now.Add(d) }
+}
+
+// Failed close-password attempts are forgotten after CloseFailureWindow.
+func TestCloseFailureWindow(t *testing.T) {
+	s := NewStore(DefaultLimits)
+	advance := clock(s)
+	sec, _ := protocol.NewSecret()
+	id, tok := sec.RoomID(), sec.AccessToken()
+	right := protocol.CloseToken("pw", id)
+	if _, err := s.Create(id, protocol.HashToken(tok), protocol.HashToken(right), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	for range MaxCloseFailures {
+		if err := s.Delete(id, tok, "guess"); !errors.Is(err, ErrWrongClosePassword) {
+			t.Fatalf("guess: %v", err)
+		}
+		advance(time.Second)
+	}
+	if err := s.Delete(id, tok, right); !errors.Is(err, ErrCloseRateLimited) {
+		t.Fatalf("over budget: %v", err)
+	}
+	advance(CloseFailureWindow - 5*time.Second) // the first few failures age out
+	if err := s.Delete(id, tok, "guess"); !errors.Is(err, ErrWrongClosePassword) {
+		t.Fatalf("after window: %v", err)
+	}
+	if err := s.Delete(id, tok, right); err != nil {
+		t.Fatalf("right token after window: %v", err)
+	}
 }
 
 func TestNoExpiryOffByDefault(t *testing.T) {
@@ -59,7 +87,7 @@ func TestNoExpiryWhenAllowed(t *testing.T) {
 		t.Fatalf("list: %+v %v", resp, err)
 	}
 	// Closing (default mode) leaves a tombstone that also never lapses.
-	if err := s.Delete(id, tok); err != nil {
+	if err := s.Delete(id, tok, ""); err != nil {
 		t.Fatal(err)
 	}
 	advance(10 * 365 * 24 * time.Hour)
@@ -73,7 +101,7 @@ func TestKeepClosedOffByDefault(t *testing.T) {
 	s := NewStore(DefaultLimits)
 	id, tok, _, _ := newRoom(t, s, time.Hour)
 	s.Post(id, tok, "m1")
-	if err := s.Delete(id, tok); err != nil {
+	if err := s.Delete(id, tok, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.List(id, tok, 0, 0, nil); !errors.Is(err, ErrClosed) {
@@ -100,7 +128,7 @@ func TestKeepClosed(t *testing.T) {
 		errc <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
-	if err := s.Delete(id, tok); err != nil {
+	if err := s.Delete(id, tok, ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -123,7 +151,7 @@ func TestKeepClosed(t *testing.T) {
 	if _, err := s.Post(id, tok, "m3"); !errors.Is(err, ErrClosed) {
 		t.Fatalf("post to closed room: %v", err)
 	}
-	if err := s.Delete(id, tok); !errors.Is(err, ErrClosed) {
+	if err := s.Delete(id, tok, ""); !errors.Is(err, ErrClosed) {
 		t.Fatalf("second close: %v", err)
 	}
 	// Wrong token still can't tell the room exists.

@@ -18,6 +18,10 @@ import (
 var (
 	ErrGone   = errors.New("room not found: it expired, was closed, or the link is wrong")
 	ErrClosed = protocol.ErrRoomClosed
+	// ErrClosePasswordRequired and ErrWrongClosePassword come back from Close
+	// for a room created with a close password.
+	ErrClosePasswordRequired = protocol.ErrClosePasswordRequired
+	ErrWrongClosePassword    = protocol.ErrWrongClosePassword
 )
 
 type Message struct {
@@ -47,6 +51,10 @@ func (c *Conn) url(p string) string {
 }
 
 func (c *Conn) do(ctx context.Context, method, path string, body, out any) error {
+	return c.doHeader(ctx, method, path, nil, body, out)
+}
+
+func (c *Conn) doHeader(ctx context.Context, method, path string, header http.Header, body, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -58,6 +66,9 @@ func (c *Conn) do(ctx context.Context, method, path string, body, out any) error
 	req, err := http.NewRequestWithContext(ctx, method, c.url(path), rd)
 	if err != nil {
 		return err
+	}
+	for k, v := range header {
+		req.Header[k] = v
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Secret.AccessToken())
 	if body != nil {
@@ -80,6 +91,13 @@ func (c *Conn) do(ctx context.Context, method, path string, body, out any) error
 		if e.Error == "" {
 			e.Error = res.Status
 		}
+		if res.StatusCode == http.StatusForbidden {
+			for _, known := range []error{ErrClosePasswordRequired, ErrWrongClosePassword} {
+				if e.Error == known.Error() {
+					return known
+				}
+			}
+		}
 		return fmt.Errorf("server: %s", e.Error)
 	}
 	if out != nil {
@@ -90,16 +108,22 @@ func (c *Conn) do(ctx context.Context, method, path string, body, out any) error
 
 // Create registers the room. ttl < 0 requests a room that never expires
 // (refused unless the server allows it); 0 uses the server default.
-func (c *Conn) Create(ctx context.Context, ttl time.Duration) (protocol.RoomInfo, error) {
+// A non-empty closePassword protects the room: Close then needs it too. Only
+// a hash of a token derived from it is sent.
+func (c *Conn) Create(ctx context.Context, ttl time.Duration, closePassword string) (protocol.RoomInfo, error) {
 	var info protocol.RoomInfo
 	secs := int(ttl.Seconds())
 	if ttl < 0 {
 		secs = protocol.TTLNever
 	}
-	err := c.do(ctx, "POST", "", protocol.CreateRoomRequest{
+	req := protocol.CreateRoomRequest{
 		TokenHash:  protocol.HashToken(c.Secret.AccessToken()),
 		TTLSeconds: secs,
-	}, &info)
+	}
+	if closePassword != "" {
+		req.CloseHash = protocol.HashToken(protocol.CloseToken(closePassword, c.Secret.RoomID()))
+	}
+	err := c.do(ctx, "POST", "", req, &info)
 	return info, err
 }
 
@@ -180,6 +204,13 @@ func Decrypt(s Opener, senderID string, sms []protocol.StoredMessage) []Message 
 	return out
 }
 
-func (c *Conn) Close(ctx context.Context) error {
-	return c.do(ctx, "DELETE", "", nil, nil)
+// Close closes the room for everyone. closePassword is needed only for rooms
+// created with one; without it such rooms return ErrClosePasswordRequired.
+func (c *Conn) Close(ctx context.Context, closePassword string) error {
+	var h http.Header
+	if closePassword != "" {
+		h = http.Header{}
+		h.Set(protocol.CloseTokenHeader, protocol.CloseToken(closePassword, c.Secret.RoomID()))
+	}
+	return c.doHeader(ctx, "DELETE", "", h, nil, nil)
 }

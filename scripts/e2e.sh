@@ -90,6 +90,21 @@ set +e; B read 2>"$DIR/err"; CODE=$?; set -e
 [[ $CODE == 1 ]] && grep -q "room was closed by a participant" "$DIR/err" || fail "after close: $CODE $(<"$DIR/err")"
 echo "ok   close removes room for all participants"
 
+# 7b. Close password: a room created with one can't be closed without it.
+E() { SEITAN_STATE=$DIR/e.json "$ROOM" "$@"; }
+CLOSEPW='e2e close pw ünïcode'
+SEITAN_CLOSE_PASSWORD=$CLOSEPW E new --as erin --close-password --link >/dev/null 2>&1 || fail "create protected room"
+# No password and no terminal to ask on (setsid drops the controlling tty): refused, room kept.
+set +e; setsid -w env -u SEITAN_CLOSE_PASSWORD SEITAN_STATE="$DIR/e.json" "$ROOM" close </dev/null 2>"$DIR/err"; CODE=$?; set -e
+[[ $CODE == 1 ]] && grep -q "has a close password" "$DIR/err" && grep -q SEITAN_CLOSE_PASSWORD "$DIR/err" || fail "close without password: $CODE $(<"$DIR/err")"
+set +e; SEITAN_CLOSE_PASSWORD=wrong E close 2>"$DIR/err"; CODE=$?; set -e
+[[ $CODE == 1 ]] && grep -q "wrong close password" "$DIR/err" || fail "close with wrong password: $CODE $(<"$DIR/err")"
+E post "still open" 2>/dev/null || fail "room closed by a failed close"
+SEITAN_CLOSE_PASSWORD=$CLOSEPW E close 2>/dev/null || fail "close with the right password"
+[[ $(jq '.rooms | length' "$DIR/e.json") == 0 ]] || fail "closed room still in state"
+! grep -q "$CLOSEPW" "$DIR/e.json" "$DIR/server.log" || fail "close password leaked to state or log"
+echo "ok   close password: refused without it or when wrong, closes with it"
+
 # 8. The hosted MCP endpoint demands OAuth and advertises its metadata.
 HDR=$(curl -s -o /dev/null -D - -X POST "$SEITAN_SERVER/mcp")
 grep -qi "^www-authenticate: Bearer resource_metadata=\"http://localhost:$PORT/.well-known/oauth-protected-resource\"" <<<"$HDR" || fail "mcp 401: $HDR"

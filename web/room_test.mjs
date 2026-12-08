@@ -4,7 +4,7 @@
 // verify Go can open the JS ciphertext.
 import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { deriveKeys, inviteId, openInvite, openRoom, sealInvite } from "./room.js";
+import { closeToken, deriveKeys, hashToken, inviteId, openInvite, openRoom, sealInvite } from "./room.js";
 
 const v = JSON.parse(readFileSync(new URL("../testdata/vectors.json", import.meta.url)));
 
@@ -37,5 +37,11 @@ assert.equal(sealed.inviteId, v.invite_id);
 assert.equal(sealed.ciphertext.length, v.invite_payload.length, "invite payload length");
 assert.equal(await openInvite(v.invite_secret, sealed.ciphertext), v.secret);
 writeFileSync(new URL("../testdata/js_invite.txt", import.meta.url), sealed.ciphertext);
+
+// Close passwords: same PBKDF2 token (UTF-8 password, room-bound salt) and hash.
+assert.equal(await closeToken(v.close_password, v.room_id), v.close_token, "close token");
+assert.equal(await hashToken(v.close_token), v.close_hash, "close hash");
+assert.equal(await closeToken("password", "room"), "ixTLLMWWELuf0SCPj7j-VsMmkBMtqvawmfOwkFGOqiY", "close token known answer");
+assert.notEqual(await closeToken(v.close_password, "other-room"), v.close_token, "close token bound to room");
 
 console.log("ok  web/room.js matches Go vectors");

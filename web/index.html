@@ -32,6 +32,19 @@
             </select>
           </label>
           <button type="submit" class="primary">Create room</button>
+          <details id="closepw" class="closepw">
+            <summary>close password</summary>
+            <div class="closepw-body">
+              <p class="hint">
+                Only people with this password can close the room. It can't be recovered; the room still expires on
+                schedule.
+              </p>
+              <div class="closepw-fields">
+                <input type="password" id="closepw-1" autocomplete="new-password" spellcheck="false" aria-label="Close password" placeholder="close password" />
+                <input type="password" id="closepw-2" autocomplete="new-password" spellcheck="false" aria-label="Repeat close password" placeholder="repeat it" />
+              </div>
+            </div>
+          </details>
         </form>
         <p class="error" id="create-error" role="alert" hidden></p>
       </section>
@@ -165,6 +178,15 @@
 
       <form id="composer" class="panel">
         <textarea id="body" rows="3" aria-label="Message" placeholder="Message (Ctrl+Enter to send)"></textarea>
+        <div class="close-confirm" id="close-confirm" hidden>
+          <p class="meta">This room has a close password. Closing deletes it for everyone.</p>
+          <div class="close-row">
+            <input type="password" id="close-pw" autocomplete="off" spellcheck="false" aria-label="Close password" placeholder="close password" />
+            <button type="button" id="close-cancel">Cancel</button>
+            <button type="button" id="close-go" class="danger">Close for everyone</button>
+          </div>
+          <p class="error" id="close-error" role="alert" hidden></p>
+        </div>
         <div class="row">
           <label class="as">as <input id="name" maxlength="40" spellcheck="false" /></label>
           <span class="error" id="room-error" role="alert" hidden></span>

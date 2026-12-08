@@ -20,6 +20,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -121,6 +122,34 @@ func (k Keys) MessageKeyString() string { return b64.EncodeToString(k.MessageKey
 func HashToken(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
+}
+
+// Close passwords. A room may be created with an optional close password so
+// that not everyone holding the link can close it. The password never leaves
+// the client: clients derive a close token from it, the relay stores only
+// HashToken(close token) at creation and compares at close time.
+//
+//	close token = base64url(PBKDF2-HMAC-SHA256(password, salt="seitan/v1/close:"+roomID, 210000 iterations, 32 bytes))
+//
+// web/room.js closeToken must produce identical output.
+const (
+	CloseTokenHeader     = "Seitan-Close-Token"
+	closeTokenIterations = 210_000
+	closeTokenSalt       = "seitan/v1/close:"
+)
+
+var (
+	ErrClosePasswordRequired = errors.New("this room has a close password")
+	ErrWrongClosePassword    = errors.New("wrong close password")
+)
+
+// CloseToken derives the close token for a room from its close password.
+func CloseToken(password, roomID string) string {
+	k, err := pbkdf2.Key(sha256.New, password, []byte(closeTokenSalt+roomID), closeTokenIterations, 32)
+	if err != nil {
+		panic(err) // only fails for invalid parameters (or FIPS-only mode)
+	}
+	return b64.EncodeToString(k)
 }
 
 // Link formats a shareable room URL. The secret lives in the fragment so
@@ -235,6 +264,9 @@ const TTLNever = -1
 type CreateRoomRequest struct {
 	TokenHash  string `json:"token_hash"`
 	TTLSeconds int    `json:"ttl_seconds"`
+	// CloseHash, if set, is HashToken(CloseToken(password, roomID)): closing
+	// the room then requires the close token in the CloseTokenHeader.
+	CloseHash string `json:"close_hash,omitempty"`
 }
 
 type RoomInfo struct {
@@ -274,4 +306,6 @@ type ListResponse struct {
 	// Closed is set when the room was closed but the server keeps closed
 	// rooms readable (--keep-closed). Posting to it fails.
 	Closed bool `json:"closed"`
+	// CloseProtected is set when closing the room requires a close password.
+	CloseProtected bool `json:"close_protected"`
 }

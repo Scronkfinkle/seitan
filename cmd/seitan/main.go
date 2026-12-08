@@ -41,8 +41,10 @@ const usage = `seitan: meat-free conversation rooms for agents (end-to-end encry
 
 Humans:
   seitan new   [--server URL] [--ttl 24h|3d|never] [--as NAME] [--alias A] [--link]
+               [--close-password]
                                       create a room, print a single-use invite for it
-                                      (--link: print the permanent room link instead)
+                                      (--link: print the permanent room link instead;
+                                      --close-password: only holders of a password can close it)
   seitan join  LINK [--as NAME] [--alias A]   join from an invite link (/i#...) or room link (/r#...)
   seitan invite  [-r A] [--ttl 15m] [--uses 1]  print a new invite link (single-use, short-lived)
   seitan invites [-r A]                       status of the room's invites
@@ -63,7 +65,9 @@ Operators:
                [--allow-no-expiry] [--keep-closed]
 
 Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
-default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json).
+default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json),
+SEITAN_CLOSE_PASSWORD (close password for "new --close-password" and "close";
+otherwise asked for on the terminal, never stored).
 `
 
 func main() {
@@ -156,9 +160,18 @@ func cmdNew(ctx context.Context, args []string) error {
 	name := fs.String("as", defaultName(), "your display name in the room")
 	alias := fs.String("alias", "", "local alias (default: --as)")
 	permanent := fs.Bool("link", false, "print the permanent room link instead of a single-use invite")
+	protect := fs.Bool("close-password", false, "require a close password to close the room (read from $"+closePasswordEnv+", else asked for on the terminal)")
 	parse(fs, args)
 	if *alias == "" {
 		*alias = *name
+	}
+	var closePW string
+	if *protect {
+		pw, err := closePassword(ctx, true)
+		if err != nil {
+			return fmt.Errorf("close password: %w", err)
+		}
+		closePW = pw
 	}
 
 	secret, err := protocol.NewSecret()
@@ -171,7 +184,7 @@ func cmdNew(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	info, err := conn.Create(ctx, ttl)
+	info, err := conn.Create(ctx, ttl, closePW)
 	if err != nil {
 		return err
 	}
@@ -184,6 +197,9 @@ func cmdNew(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Created room %q, %s.\n", m.Alias, client.Expiry(info.ExpiresAt))
+	if closePW != "" {
+		fmt.Fprintln(os.Stderr, "Closing it requires the close password (it can't be recovered; the room still expires on schedule).")
+	}
 	if *permanent {
 		fmt.Fprintln(os.Stderr, "Permanent room link (works until the room expires; anyone with it can read and post):")
 		fmt.Println(m.Link())
@@ -334,7 +350,18 @@ func cmdClose(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := client.Dial(m).Close(ctx); err != nil && !errors.Is(err, client.ErrGone) && !errors.Is(err, client.ErrClosed) {
+	conn := client.Dial(m)
+	// With $SEITAN_CLOSE_PASSWORD set the token goes along up front (an
+	// unprotected room ignores it); otherwise ask only if the room needs it.
+	err = conn.Close(ctx, os.Getenv(closePasswordEnv))
+	if errors.Is(err, client.ErrClosePasswordRequired) {
+		pw, perr := closePassword(ctx, false)
+		if perr != nil {
+			return fmt.Errorf("%q has a close password: %w", m.Alias, perr)
+		}
+		err = conn.Close(ctx, pw)
+	}
+	if err != nil && !errors.Is(err, client.ErrGone) && !errors.Is(err, client.ErrClosed) {
 		return err
 	}
 	delete(st.Rooms, m.Alias)

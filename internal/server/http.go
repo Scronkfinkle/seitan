@@ -163,7 +163,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, http.StatusBadRequest, "invalid token_hash")
 		return
 	}
-	info, err := s.store.Create(id, req.TokenHash, time.Duration(req.TTLSeconds)*time.Second)
+	if req.CloseHash != "" && !tokenHashRe.MatchString(req.CloseHash) {
+		httpErr(w, http.StatusBadRequest, "invalid close_hash")
+		return
+	}
+	info, err := s.store.Create(id, req.TokenHash, req.CloseHash, time.Duration(req.TTLSeconds)*time.Second)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -205,7 +209,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.Delete(r.PathValue("id"), bearer(r)); err != nil {
+	if err := s.store.Delete(r.PathValue("id"), bearer(r), r.Header.Get(protocol.CloseTokenHeader)); err != nil {
 		storeErr(w, err)
 		return
 	}
@@ -318,6 +322,11 @@ func storeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNoExpiryDisabled), errors.Is(err, ErrBadInvite):
 		httpErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrTooManyInvites):
+		httpErr(w, http.StatusTooManyRequests, err.Error())
+	// Close-password errors only happen after the access token checked out.
+	case errors.Is(err, ErrClosePasswordRequired), errors.Is(err, ErrWrongClosePassword):
+		httpErr(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, ErrCloseRateLimited):
 		httpErr(w, http.StatusTooManyRequests, err.Error())
 	default:
 		slog.Error("store", "err", err)

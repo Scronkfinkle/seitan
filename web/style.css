@@ -193,6 +193,18 @@ details[open] > summary { color: var(--fg); }
 #create .panel p { margin: 0; }
 #create .panel p.error { margin-top: 0.75rem; }
 
+/* Optional close password: a quiet "+ close password" toggle under the form. */
+#create-form .closepw { flex-basis: 100%; border: none; margin-top: -0.25rem; }
+.closepw summary { display: inline-flex; gap: 0.4rem; padding: 0.15rem 0.25rem; margin-left: -0.25rem; font-size: 0.87rem; color: var(--dim); }
+.closepw summary::before { content: "+"; width: auto; height: auto; border: none; transform: none; transition: none; color: var(--accent); font-weight: 700; }
+.closepw[open] > summary::before { content: "\2212"; transform: none; }
+.closepw summary:hover { background: transparent; color: var(--fg); }
+.closepw[open] > summary { color: var(--muted); }
+.closepw-body { padding: 0.25rem 0 0; }
+#create .panel .closepw-body .hint { margin: 0 0 0.6rem; max-width: 62ch; }
+.closepw-fields { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.closepw-fields input { flex: 1 1 12rem; max-width: 17rem; min-width: 0; }
+
 .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 0.75rem; }
 .steps li { counter-increment: step; position: relative; padding-left: 2.75rem; min-height: 1.75rem; }
 .steps li::before {
@@ -294,6 +306,13 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
 #composer .as input { width: 11rem; min-width: 0; padding: 0.3rem 0.5rem; font-size: 0.87rem; }
 #composer .error { flex: 1; min-width: 0; }
 #composer button.primary { padding-inline: 1.4rem; }
+
+/* Close confirmation for rooms with a close password. */
+.close-confirm { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.6rem 0.75rem; border: 1px solid rgb(255 138 110 / 0.45); border-radius: var(--radius); background: var(--danger-soft); }
+.close-confirm .meta { margin: 0; color: var(--muted); }
+.close-row { display: flex; gap: 0.5rem; align-items: center; }
+.close-row input { flex: 1; min-width: 0; max-width: 20rem; padding: 0.35rem 0.55rem; font-size: 0.87rem; margin-right: auto; }
+#composer .close-confirm .error { flex: none; margin-top: 0.1rem; }
 
 /* ------------------------------------------------------------ messages */
 
@@ -426,6 +445,8 @@ body.in-room .empty { flex: 1; display: grid; place-items: center; }
   #composer button.primary { padding-inline: 1rem; }
   #composer .row:has(.error:not([hidden])) { flex-wrap: wrap; }
   #composer .error { flex-basis: 100%; order: -1; }
+  .close-row { flex-wrap: wrap; }
+  .close-row input { flex-basis: 100%; max-width: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

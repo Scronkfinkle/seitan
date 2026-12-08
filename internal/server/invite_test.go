@@ -134,7 +134,7 @@ func TestInviteExpiry(t *testing.T) {
 	st := server.NewStore(server.DefaultLimits)
 	secret, _ := protocol.NewSecret()
 	id, tok := secret.RoomID(), secret.AccessToken()
-	if _, err := st.Create(id, protocol.HashToken(tok), time.Hour); err != nil {
+	if _, err := st.Create(id, protocol.HashToken(tok), "", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	k, _ := protocol.NewInvite()
@@ -169,7 +169,7 @@ func TestInviteCappedAtRoomExpiryAndLimits(t *testing.T) {
 	})
 	secret, _ := protocol.NewSecret()
 	id, tok := secret.RoomID(), secret.AccessToken()
-	room, err := st.Create(id, protocol.HashToken(tok), 10*time.Minute)
+	room, err := st.Create(id, protocol.HashToken(tok), "", 10*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestInviteCappedAtRoomExpiryAndLimits(t *testing.T) {
 	l := server.DefaultLimits
 	l.AllowNoExpiry = true
 	st2 := server.NewStore(l)
-	if _, err := st2.Create(id, protocol.HashToken(tok), -1); err != nil {
+	if _, err := st2.Create(id, protocol.HashToken(tok), "", -1); err != nil {
 		t.Fatal(err)
 	}
 	info, err = st2.CreateInvite(id, tok, newID(), "ct", 48*time.Hour, 1)
@@ -226,7 +226,7 @@ func TestCloseDeletesInvites(t *testing.T) {
 		}
 		usedLink, _, _ := a.CreateInvite(ctx, 0, 1)
 		redeem(t, ts, usedLink)
-		if err := a.Close(ctx); err != nil {
+		if err := a.Close(ctx, ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := redeem(t, ts, link); !errors.Is(err, protocol.ErrInviteNotFound) {
@@ -245,7 +245,7 @@ func TestRoomExpiryDeletesInvites(t *testing.T) {
 	st := server.NewStore(server.DefaultLimits)
 	secret, _ := protocol.NewSecret()
 	id, tok := secret.RoomID(), secret.AccessToken()
-	if _, err := st.Create(id, protocol.HashToken(tok), 50*time.Millisecond); err != nil {
+	if _, err := st.Create(id, protocol.HashToken(tok), "", 50*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	k, _ := protocol.NewInvite()
@@ -269,7 +269,7 @@ func TestInviteHTTPValidationAndRateLimit(t *testing.T) {
 	ctx := context.Background()
 	secret, _ := protocol.NewSecret()
 	c := &client.Conn{Server: ts.URL, Secret: secret, HTTP: ts.Client()}
-	if _, err := c.Create(ctx, time.Hour); err != nil {
+	if _, err := c.Create(ctx, time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
 	post := func(body string) int {

@@ -24,7 +24,7 @@ func setup(t *testing.T, l server.Limits) (*httptest.Server, func(name string) *
 	mk := func(name string) *client.Conn {
 		return &client.Conn{Server: ts.URL, Secret: secret, Name: name, SenderID: protocol.NewSenderID(), HTTP: ts.Client()}
 	}
-	if _, err := mk("creator").Create(context.Background(), time.Hour); err != nil {
+	if _, err := mk("creator").Create(context.Background(), time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
 	return ts, mk, secret
@@ -87,7 +87,7 @@ func TestCloseWakesWaitersAndDeletes(t *testing.T) {
 		errc <- err
 	}()
 	time.Sleep(100 * time.Millisecond)
-	if err := a.Close(ctx); err != nil {
+	if err := a.Close(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -105,7 +105,7 @@ func TestCloseWakesWaitersAndDeletes(t *testing.T) {
 	if _, _, err := b.List(ctx, 0, 0); !errors.Is(err, client.ErrClosed) {
 		t.Fatalf("list after close: %v", err)
 	}
-	if err := b.Close(ctx); !errors.Is(err, client.ErrClosed) {
+	if err := b.Close(ctx, ""); !errors.Is(err, client.ErrClosed) {
 		t.Fatalf("second close: %v", err)
 	}
 	// A wrong token still can't tell the room ever existed: 404.
@@ -115,7 +115,7 @@ func TestCloseWakesWaitersAndDeletes(t *testing.T) {
 		t.Fatalf("wrong token after close: %v", err)
 	}
 	// The closed id can't be recreated.
-	if _, err := a.Create(ctx, time.Hour); err == nil {
+	if _, err := a.Create(ctx, time.Hour, ""); err == nil {
 		t.Fatal("recreated a closed room")
 	}
 }
@@ -124,10 +124,10 @@ func TestTombstoneWrongTokenAndExpiry(t *testing.T) {
 	st := server.NewStore(server.DefaultLimits)
 	secret, _ := protocol.NewSecret()
 	id, tok := secret.RoomID(), secret.AccessToken()
-	if _, err := st.Create(id, protocol.HashToken(tok), 80*time.Millisecond); err != nil {
+	if _, err := st.Create(id, protocol.HashToken(tok), "", 80*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Delete(id, tok); err != nil {
+	if err := st.Delete(id, tok, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Post(id, tok, "ct"); !errors.Is(err, server.ErrClosed) {
@@ -137,7 +137,7 @@ func TestTombstoneWrongTokenAndExpiry(t *testing.T) {
 	if _, err := st.Post(id, "wrong", "ct"); !errors.Is(err, server.ErrNotFound) {
 		t.Fatalf("wrong token after close: %v", err)
 	}
-	if _, err := st.Create(id, protocol.HashToken(tok), time.Hour); !errors.Is(err, server.ErrExists) {
+	if _, err := st.Create(id, protocol.HashToken(tok), "", time.Hour); !errors.Is(err, server.ErrExists) {
 		t.Fatalf("recreate closed room: %v", err)
 	}
 	// After the room's original expiry the tombstone is swept.
@@ -166,7 +166,7 @@ func TestLimitsAndDuplicateCreate(t *testing.T) {
 	l.MaxMessagesPerRoom = 2
 	_, mk, _ := setup(t, l)
 	c := mk("c")
-	if _, err := c.Create(ctx, time.Hour); err == nil {
+	if _, err := c.Create(ctx, time.Hour, ""); err == nil {
 		t.Fatal("duplicate create succeeded")
 	}
 	c.Post(ctx, "1")
@@ -180,7 +180,7 @@ func TestExpiry(t *testing.T) {
 	st := server.NewStore(server.DefaultLimits)
 	secret, _ := protocol.NewSecret()
 	tok := secret.AccessToken()
-	if _, err := st.Create(secret.RoomID(), protocol.HashToken(tok), 50*time.Millisecond); err != nil {
+	if _, err := st.Create(secret.RoomID(), protocol.HashToken(tok), "", 50*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Post(secret.RoomID(), tok, "ct"); err != nil {

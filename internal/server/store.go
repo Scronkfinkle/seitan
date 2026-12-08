@@ -29,6 +29,18 @@ var (
 	ErrInviteUsed     = protocol.ErrInviteUsed
 	ErrTooManyInvites = errors.New("too many open invites for this room; wait for some to expire")
 	ErrBadInvite      = errors.New("invalid invite")
+
+	// Close-password failures; only reachable with the right access token.
+	ErrClosePasswordRequired = protocol.ErrClosePasswordRequired
+	ErrWrongClosePassword    = protocol.ErrWrongClosePassword
+	ErrCloseRateLimited      = errors.New("too many wrong close passwords; try again later")
+)
+
+// Failed close-password attempts allowed per room within CloseFailureWindow,
+// so participants can't guess the password online.
+const (
+	MaxCloseFailures   = 10
+	CloseFailureWindow = 10 * time.Minute
 )
 
 type Limits struct {
@@ -70,8 +82,11 @@ type room struct {
 	expiresAt time.Time // zero = never expires
 	messages  []protocol.StoredMessage
 	bytes     int
-	closed    bool                // only with Limits.KeepClosed
-	invites   map[string]struct{} // ids of this room's invites (incl. used ones)
+	closed    bool   // only with Limits.KeepClosed
+	closeHash string // HashToken(close token); "" = anyone with access can close
+	// closeFails are recent wrong close-password attempts (rate limiting).
+	closeFails []time.Time
+	invites    map[string]struct{} // ids of this room's invites (incl. used ones)
 	// notify is closed (and replaced) whenever a message arrives or the room
 	// is closed or goes away, waking every long-poller.
 	notify chan struct{}
@@ -126,7 +141,9 @@ func (s *Store) expired(at time.Time) bool {
 
 // Create makes a room. ttl == 0 uses the default, ttl < 0 means never expire
 // (only if AllowNoExpiry), and positive values are capped at MaxTTL.
-func (s *Store) Create(id, tokenHash string, ttl time.Duration) (protocol.RoomInfo, error) {
+// closeHash, if not empty, is the hash of the room's close token: closing
+// then requires that token.
+func (s *Store) Create(id, tokenHash, closeHash string, ttl time.Duration) (protocol.RoomInfo, error) {
 	var expiresAt time.Time
 	switch {
 	case ttl < 0:
@@ -150,7 +167,7 @@ func (s *Store) Create(id, tokenHash string, ttl time.Duration) (protocol.RoomIn
 	if len(s.rooms) >= s.limits.MaxRooms {
 		return protocol.RoomInfo{}, ErrFull
 	}
-	s.rooms[id] = &room{tokenHash: tokenHash, expiresAt: expiresAt, invites: map[string]struct{}{}, notify: make(chan struct{})}
+	s.rooms[id] = &room{tokenHash: tokenHash, closeHash: closeHash, expiresAt: expiresAt, invites: map[string]struct{}{}, notify: make(chan struct{})}
 	return protocol.RoomInfo{ID: id, ExpiresAt: expiresAt, NeverExpires: expiresAt.IsZero()}, nil
 }
 
@@ -270,7 +287,7 @@ func (s *Store) List(id, token string, after int64, wait time.Duration, done <-c
 			msgs = append(msgs, r.messages[after:]...)
 		}
 		closed := r.closed // read under the lock; Delete may flip it concurrently
-		resp := protocol.ListResponse{Messages: msgs, ExpiresAt: r.expiresAt, NeverExpires: r.expiresAt.IsZero(), Closed: closed}
+		resp := protocol.ListResponse{Messages: msgs, ExpiresAt: r.expiresAt, NeverExpires: r.expiresAt.IsZero(), Closed: closed, CloseProtected: r.closeHash != ""}
 		notify := r.notify
 		s.mu.Unlock()
 
@@ -292,7 +309,8 @@ func (s *Store) List(id, token string, after int64, wait time.Duration, done <-c
 
 // Delete closes a room. By default the room and its messages are deleted and
 // a tombstone is left; with KeepClosed the room becomes read-only instead.
-func (s *Store) Delete(id, token string) error {
+// A room created with a close hash also needs the matching closeToken.
+func (s *Store) Delete(id, token, closeToken string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.authLocked(id, token)
@@ -302,6 +320,9 @@ func (s *Store) Delete(id, token string) error {
 	if r.closed {
 		return ErrClosed
 	}
+	if err := s.checkCloseLocked(r, closeToken); err != nil {
+		return err
+	}
 	if s.limits.KeepClosed {
 		r.closed = true
 		s.dropInvitesLocked(r)
@@ -310,6 +331,28 @@ func (s *Store) Delete(id, token string) error {
 	}
 	s.deleteLocked(id, r)
 	s.closed[id] = tombstone{tokenHash: r.tokenHash, closedAt: s.now().UTC(), expiresAt: r.expiresAt}
+	return nil
+}
+
+// checkCloseLocked enforces a room's close password, if it has one. While
+// the room is over its failure budget even the right token is refused, so
+// the limit can't be bypassed by guessing faster.
+func (s *Store) checkCloseLocked(r *room, closeToken string) error {
+	if r.closeHash == "" {
+		return nil
+	}
+	if closeToken == "" {
+		return ErrClosePasswordRequired
+	}
+	now := s.now()
+	r.closeFails = slices.DeleteFunc(r.closeFails, func(t time.Time) bool { return !now.Before(t.Add(CloseFailureWindow)) })
+	if len(r.closeFails) >= MaxCloseFailures {
+		return ErrCloseRateLimited
+	}
+	if !tokenMatches(r.closeHash, closeToken) {
+		r.closeFails = append(r.closeFails, now)
+		return ErrWrongClosePassword
+	}
 	return nil
 }
 

@@ -38,7 +38,7 @@ func setup(t *testing.T) *env {
 	t.Cleanup(ts.Close)
 	secret, _ := protocol.NewSecret()
 	creator := &client.Conn{Server: ts.URL, Secret: secret, Name: "alice", SenderID: protocol.NewSenderID(), HTTP: ts.Client()}
-	if _, err := creator.Create(ctx, time.Hour); err != nil {
+	if _, err := creator.Create(ctx, time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
 	st, ct := mcp.NewInMemoryTransports()

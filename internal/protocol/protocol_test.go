@@ -124,6 +124,10 @@ func TestWriteVectors(t *testing.T) {
 	v["invite_secret"] = k.String()
 	v["invite_id"] = k.ID()
 	v["invite_payload"] = payload
+	// Non-ASCII on purpose: both sides must hash the UTF-8 bytes.
+	v["close_password"] = closeVectorPassword
+	v["close_token"] = CloseToken(closeVectorPassword, s.RoomID())
+	v["close_hash"] = HashToken(v["close_token"])
 	b, _ := json.MarshalIndent(v, "", "  ")
 	os.MkdirAll("../../testdata", 0o755)
 	if err := os.WriteFile("../../testdata/vectors.json", b, 0o644); err != nil {
@@ -221,5 +225,29 @@ func TestInviteLink(t *testing.T) {
 		if _, _, err := ParseInviteLink(bad); err == nil {
 			t.Errorf("ParseInviteLink(%q) succeeded", bad)
 		}
+	}
+}
+
+const closeVectorPassword = "correct horse 🐎 bätterý"
+
+func TestCloseToken(t *testing.T) {
+	id := fixedSecret().RoomID()
+	tok := CloseToken(closeVectorPassword, id)
+	if len(tok) != 43 {
+		t.Fatalf("close token length %d", len(tok))
+	}
+	if tok != CloseToken(closeVectorPassword, id) {
+		t.Fatal("not deterministic")
+	}
+	other, _ := NewSecret()
+	if tok == CloseToken(closeVectorPassword, other.RoomID()) {
+		t.Fatal("close token not bound to the room id")
+	}
+	// Known answer, computed independently with Python's hashlib.pbkdf2_hmac.
+	if got := CloseToken("password", "room"); got != "ixTLLMWWELuf0SCPj7j-VsMmkBMtqvawmfOwkFGOqiY" {
+		t.Fatalf("known-answer close token = %q", got)
+	}
+	if tok == CloseToken(closeVectorPassword+" ", id) {
+		t.Fatal("different passwords gave the same token")
 	}
 }
