@@ -17,6 +17,9 @@ var (
 	ErrExists    = errors.New("room already exists")
 	ErrForbidden = errors.New("bad access token")
 	ErrFull      = errors.New("capacity exceeded")
+	// ErrClosed is returned, only to holders of the right token, for a room
+	// that a participant deleted before it expired.
+	ErrClosed = errors.New("room was closed by a participant")
 )
 
 type Limits struct {
@@ -47,16 +50,26 @@ type room struct {
 	notify chan struct{}
 }
 
+// tombstone remembers a closed room until its original expiry so other
+// participants learn it was closed (not expired or mistyped) and the id
+// can't be recreated. It holds no messages and doesn't count toward limits.
+type tombstone struct {
+	tokenHash string
+	closedAt  time.Time
+	expiresAt time.Time
+}
+
 type Store struct {
 	mu         sync.Mutex
 	rooms      map[string]*room
+	closed     map[string]tombstone
 	totalBytes int
 	limits     Limits
 	now        func() time.Time
 }
 
 func NewStore(l Limits) *Store {
-	return &Store{rooms: map[string]*room{}, limits: l, now: time.Now}
+	return &Store{rooms: map[string]*room{}, closed: map[string]tombstone{}, limits: l, now: time.Now}
 }
 
 func (s *Store) Create(id, tokenHash string, ttl time.Duration) (protocol.RoomInfo, error) {
@@ -69,6 +82,9 @@ func (s *Store) Create(id, tokenHash string, ttl time.Duration) (protocol.RoomIn
 	if _, ok := s.liveLocked(id); ok {
 		return protocol.RoomInfo{}, ErrExists
 	}
+	if _, ok := s.tombstoneLocked(id); ok {
+		return protocol.RoomInfo{}, ErrExists
+	}
 	if len(s.rooms) >= s.limits.MaxRooms {
 		return protocol.RoomInfo{}, ErrFull
 	}
@@ -78,15 +94,36 @@ func (s *Store) Create(id, tokenHash string, ttl time.Duration) (protocol.RoomIn
 }
 
 // authLocked returns the room if it exists, is live, and the token matches.
+// For a closed room it returns ErrClosed only if the token matches; a wrong
+// token gets the same answer as for a room that never existed.
 func (s *Store) authLocked(id, token string) (*room, error) {
 	r, ok := s.liveLocked(id)
 	if !ok {
+		if t, ok := s.tombstoneLocked(id); ok && tokenMatches(t.tokenHash, token) {
+			return nil, ErrClosed
+		}
 		return nil, ErrNotFound
 	}
-	if subtle.ConstantTimeCompare([]byte(r.tokenHash), []byte(protocol.HashToken(token))) != 1 {
+	if !tokenMatches(r.tokenHash, token) {
 		return nil, ErrForbidden
 	}
 	return r, nil
+}
+
+func tokenMatches(hash, token string) bool {
+	return subtle.ConstantTimeCompare([]byte(hash), []byte(protocol.HashToken(token))) == 1
+}
+
+func (s *Store) tombstoneLocked(id string) (tombstone, bool) {
+	t, ok := s.closed[id]
+	if !ok {
+		return tombstone{}, false
+	}
+	if !s.now().Before(t.expiresAt) {
+		delete(s.closed, id)
+		return tombstone{}, false
+	}
+	return t, true
 }
 
 func (s *Store) liveLocked(id string) (*room, bool) {
@@ -177,14 +214,18 @@ func (s *Store) Delete(id, token string) error {
 		return err
 	}
 	s.deleteLocked(id, r)
+	s.closed[id] = tombstone{tokenHash: r.tokenHash, closedAt: s.now().UTC(), expiresAt: r.expiresAt}
 	return nil
 }
 
-// Sweep drops expired rooms. Run periodically.
+// Sweep drops expired rooms and tombstones. Run periodically.
 func (s *Store) Sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id := range s.rooms {
 		s.liveLocked(id)
+	}
+	for id := range s.closed {
+		s.tombstoneLocked(id)
 	}
 }

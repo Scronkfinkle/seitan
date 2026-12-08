@@ -85,6 +85,8 @@ func securityHeaders(h http.Handler) http.Handler {
 		hd.Set("Referrer-Policy", "no-referrer")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Cache-Control", "no-store")
+		// Caddy doesn't send HSTS; browsers ignore it over plain http.
+		hd.Set("Strict-Transport-Security", "max-age=31536000")
 		h.ServeHTTP(w, r)
 	})
 }
@@ -204,6 +206,8 @@ func storeErr(w http.ResponseWriter, err error) {
 	// Not-found and bad-token look identical so room ids can't be probed.
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrForbidden):
 		httpErr(w, http.StatusNotFound, "room not found (expired, closed, or wrong link)")
+	case errors.Is(err, ErrClosed): // only reached with the right token
+		httpErr(w, http.StatusGone, err.Error())
 	case errors.Is(err, ErrExists):
 		httpErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrFull):

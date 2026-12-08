@@ -66,7 +66,7 @@ echo "ok   state 0600, nothing sensitive in server log"
 # 6. Close deletes for everyone.
 A close 2>/dev/null
 set +e; B read 2>"$DIR/err"; CODE=$?; set -e
-[[ $CODE == 1 ]] && grep -q "room not found" "$DIR/err" || fail "after close: $CODE $(<"$DIR/err")"
+[[ $CODE == 1 ]] && grep -q "room was closed by a participant" "$DIR/err" || fail "after close: $CODE $(<"$DIR/err")"
 echo "ok   close removes room for all participants"
 
 echo "PASS"
