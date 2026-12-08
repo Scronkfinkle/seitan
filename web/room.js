@@ -2,7 +2,9 @@
 // Uses only WebCrypto, so it runs unchanged in browsers and Node >= 20.
 
 const enc = new TextEncoder();
-const dec = new TextDecoder();
+// fatal: invalid UTF-8 is an error, as in Go's parseEnvelope (utf8.Valid).
+// ignoreBOM: keep a leading BOM so JSON.parse rejects it, as Go does.
+const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const subtle = globalThis.crypto.subtle;
 
 export function b64url(bytes) {
@@ -11,9 +13,160 @@ export function b64url(bytes) {
   return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+/**
+ * Strict base64url decoding, like Go's RawURLEncoding.Strict() (decodeB64):
+ * only [A-Za-z0-9_-], no padding or whitespace, no length ≡ 1 (mod 4), and
+ * unused trailing bits must be zero (the encoding is canonical).
+ */
 export function unb64url(str) {
+  str = String(str);
+  if (!/^[A-Za-z0-9_-]*$/.test(str) || str.length % 4 === 1) throw new Error("invalid base64url");
   const s = atob(str.replaceAll("-", "+").replaceAll("_", "/"));
-  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+  const out = Uint8Array.from(s, (c) => c.charCodeAt(0));
+  if (b64url(out) !== str) throw new Error("invalid base64url: non-canonical");
+  return out;
+}
+
+// --- Strict JSON (protocol/strict.go) ---
+// Envelopes are exactly {"sid":string,"from":string,"body":string,"at":RFC3339}
+// and replay snapshots have a fixed shape too. Anything else is rejected, so
+// the browser and the Go clients can never read different senders or bodies
+// out of the same plaintext.
+//
+// JSON.parse silently keeps the last of duplicate keys. To catch duplicates
+// we count key tokens in the raw text (a string literal followed by ':'; the
+// text already passed JSON.parse, so every such string is an object key) and
+// compare with the number of own keys in the parsed result, summed over every
+// object. Any duplicate key anywhere makes the raw count larger.
+
+function countKeyTokens(text) {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '"') continue;
+    for (i++; text[i] !== '"'; i++) if (text[i] === "\\") i++;
+    let j = i + 1;
+    while (" \t\n\r".includes(text[j]) && j < text.length) j++;
+    if (text[j] === ":") n++;
+  }
+  return n;
+}
+
+function countKeys(v) {
+  if (Array.isArray(v)) return v.reduce((n, x) => n + countKeys(x), 0);
+  if (v === null || typeof v !== "object") return 0;
+  return Object.keys(v).reduce((n, k) => n + 1 + countKeys(v[k]), 0);
+}
+
+/** JSON.parse that throws on duplicate keys at any depth. */
+function parseStrictJSON(text) {
+  const v = JSON.parse(text);
+  if (countKeyTokens(text) !== countKeys(v)) throw new Error("duplicate key");
+  return v;
+}
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** Throws unless obj has all of `required`, nothing outside required ∪ optional (case-sensitive). */
+function checkKeys(obj, required, optional = []) {
+  if (!isObject(obj)) throw new Error("not a JSON object");
+  for (const k of Object.keys(obj)) {
+    if (!required.includes(k) && !optional.includes(k)) throw new Error(`unexpected key ${JSON.stringify(k)}`);
+  }
+  for (const k of required) if (!Object.hasOwn(obj, k)) throw new Error(`missing key ${JSON.stringify(k)}`);
+}
+
+function checkString(obj, k) {
+  if (typeof obj[k] !== "string") throw new Error(`"${k}" must be a string`);
+}
+
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
+
+/** Same syntax and range checks as protocol.parseTime. */
+export function isRFC3339(s) {
+  const m = typeof s === "string" && RFC3339.exec(s);
+  if (!m) return false;
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  if (!days || d < 1 || d > days || h > 23 || mi > 59 || sec > 59) return false;
+  return m[8] === "Z" || (Number(m[9]) <= 23 && Number(m[10]) <= 59);
+}
+
+function checkTime(obj, k) {
+  if (!isRFC3339(obj[k])) throw new Error(`"${k}" must be an RFC 3339 timestamp`);
+}
+
+/**
+ * Parse an envelope plaintext (string) strictly; protocol.parseEnvelope.
+ * Returns { sid, from, body, at } or throws.
+ */
+export function parseEnvelope(text) {
+  const env = parseStrictJSON(text);
+  checkKeys(env, ["sid", "from", "body", "at"]);
+  for (const k of ["sid", "from", "body"]) checkString(env, k);
+  checkTime(env, "at");
+  return { sid: env.sid, from: env.from, body: env.body, at: env.at };
+}
+
+/** Parse a replay snapshot plaintext strictly; protocol.parseSnapshot. */
+export function parseSnapshot(text) {
+  const snap = parseStrictJSON(text);
+  checkKeys(snap, ["v", "title", "published_at", "messages"], ["room_created_at"]);
+  if (snap.v !== 1) throw new Error(`replay snapshot version ${snap.v} not supported`);
+  if (snap.title !== null && typeof snap.title !== "string") throw new Error('"title" must be a string or null');
+  checkTime(snap, "published_at");
+  if (Object.hasOwn(snap, "room_created_at")) checkTime(snap, "room_created_at");
+  if (!Array.isArray(snap.messages)) throw new Error('"messages" must be an array');
+  snap.messages.forEach((m, i) => {
+    try {
+      checkKeys(m, ["seq", "from", "body", "at", "notice"], ["tag"]);
+      if (!Number.isSafeInteger(m.seq)) throw new Error('"seq" must be an integer');
+      for (const k of ["from", "body"]) checkString(m, k);
+      checkTime(m, "at");
+      if (typeof m.notice !== "boolean") throw new Error('"notice" must be a boolean');
+      if (Object.hasOwn(m, "tag")) checkString(m, "tag");
+    } catch (err) {
+      throw new Error(`message ${i}: ${err.message}`);
+    }
+  });
+  return snap;
+}
+
+// --- Display names (protocol.DisplayName, protocol.ReservedName) ---
+
+/** The relay's notice sender name (protocol.RelayNoticeFrom); reserved. */
+export const RESERVED_NAME = "seitan.chat";
+
+const TAG_RE = /^[0-9a-f]{4}$/;
+// Whitespace as in protocol.isNameSpace: JS \s plus U+0085 (Go's unicode.IsSpace).
+const SPACE_RE = /[\s\u0085]/u;
+const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+const trimNameSpace = (s) => s.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, "");
+
+/** Whether `name` is the reserved relay notice name (trimmed, ASCII case-insensitive). */
+export function isReservedName(name) {
+  return asciiLower(trimNameSpace(String(name ?? ""))) === RESERVED_NAME;
+}
+
+/**
+ * name#tag for display, exactly as protocol.DisplayName: names that could be
+ * mistaken for part of a label (empty, leading/trailing space, '#', '＃', '﹟',
+ * '"' or "(you)") are quoted with \ and " escaped; a missing or malformed tag
+ * shows as #????. `env` is an envelope ({ from }) or a plain name string.
+ */
+export function displayName(env, tag) {
+  let name = typeof env === "string" ? env : String(env?.from ?? "");
+  const chars = [...name];
+  if (
+    name === "" ||
+    /[#＃﹟"]/u.test(name) ||
+    asciiLower(name).includes("(you)") ||
+    SPACE_RE.test(chars[0]) ||
+    SPACE_RE.test(chars[chars.length - 1])
+  ) {
+    name = `"${name.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  }
+  return `${name}#${TAG_RE.test(tag ?? "") ? tag : "????"}`;
 }
 
 async function hkdf(secret, info, bytes) {
@@ -79,23 +232,35 @@ export async function senderTag(sid) {
 /**
  * name, or the first free name-2, name-3, … if another participant already
  * uses it (client.FreeName). taken: display names of other senders;
- * compared case-insensitively.
+ * compared case-insensitively. The reserved relay name counts as taken.
  */
 export function freeName(name, taken) {
   const used = new Set([...taken].map((n) => String(n).trim().toLowerCase()));
-  if (!used.has(name.toLowerCase())) return name;
-  for (let i = 2; ; i++) if (!used.has(`${name}-${i}`.toLowerCase())) return `${name}-${i}`;
+  const free = (n) => !used.has(n.toLowerCase()) && !isReservedName(n);
+  if (free(name)) return name;
+  for (let i = 2; ; i++) if (free(`${name}-${i}`)) return `${name}-${i}`;
+}
+
+/** Shortest close password accepted for a new room (protocol.MinClosePasswordLen), in code points after NFC. */
+export const MIN_CLOSE_PASSWORD_LEN = 12;
+
+/** "" if `password` is acceptable as a new room's close password, else why not (protocol.CheckClosePassword). */
+export function closePasswordProblem(password) {
+  const n = [...String(password).normalize("NFC")].length;
+  return n < MIN_CLOSE_PASSWORD_LEN
+    ? `The close password is too short (${n} characters): use at least ${MIN_CLOSE_PASSWORD_LEN}, e.g. a few random words.`
+    : "";
 }
 
 /**
  * Close token for a room's close password (protocol.CloseToken):
- * base64url(PBKDF2-HMAC-SHA256(password, "seitan/v1/close:" + roomId, 210000, 32 bytes)).
+ * base64url(PBKDF2-HMAC-SHA256(NFC(password), "seitan/v1/close:" + roomId, 600000, 32 bytes)).
  * The password never leaves the browser; the relay stores hashToken(closeToken).
  */
 export async function closeToken(password, roomId) {
-  const key = await subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const key = await subtle.importKey("raw", enc.encode(String(password).normalize("NFC")), "PBKDF2", false, ["deriveBits"]);
   const bits = await subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(`seitan/v1/close:${roomId}`), iterations: 210000 },
+    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(`seitan/v1/close:${roomId}`), iterations: 600000 },
     key,
     256,
   );
@@ -121,17 +286,22 @@ export async function openRoom(secretB64) {
       out.set(ct, 12);
       return b64url(out);
     },
+    /** Seal { sid, from, body, at }. Refuses the reserved relay name. */
     async seal(envelope) {
-      return this.sealBytes(enc.encode(JSON.stringify(envelope)));
+      if (isReservedName(envelope.from)) throw new Error(`"${RESERVED_NAME}" is reserved for relay notices; pick another name`);
+      const { sid, from, body, at } = envelope; // exactly these keys, in protocol order
+      return this.sealBytes(enc.encode(JSON.stringify({ sid, from, body, at })));
     },
+    /** Decrypt and strictly parse an envelope; throws if either fails. */
     async open(ct) {
       const raw = unb64url(ct);
+      if (raw.length < 12) throw new Error("malformed ciphertext");
       const pt = await subtle.decrypt(
         { name: "AES-GCM", iv: raw.slice(0, 12), additionalData: aad },
         aesKey,
         raw.slice(12),
       );
-      return JSON.parse(dec.decode(pt));
+      return parseEnvelope(dec.decode(pt));
     },
   };
 }
@@ -249,9 +419,11 @@ export async function openReplay(kB64, ciphertext) {
   } catch {
     throw new Error("replay failed authentication: the link is wrong or incomplete");
   }
-  const snap = JSON.parse(dec.decode(pt));
-  if (snap?.v !== 1 || !Array.isArray(snap.messages)) throw new Error(`replay snapshot version ${snap?.v} not supported`);
-  return snap;
+  try {
+    return parseSnapshot(dec.decode(pt));
+  } catch (err) {
+    throw new Error(`replay snapshot: ${err.message}`);
+  }
 }
 
 async function checked(res) {
@@ -287,6 +459,8 @@ export function api(base, room) {
     /** Create the room. A non-empty closePassword makes closing it require that password. */
     async create(ttlSeconds, closePassword = "") {
       const body = { token_hash: room.tokenHash, ttl_seconds: ttlSeconds };
+      const problem = closePassword ? closePasswordProblem(closePassword) : "";
+      if (problem) throw new Error(problem);
       if (closePassword) body.close_hash = await hashToken(await closeToken(closePassword, room.roomId));
       return fetch(url(""), {
         method: "POST",

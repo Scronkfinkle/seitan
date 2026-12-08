@@ -124,6 +124,9 @@ func Join(ctx context.Context, link string, o JoinOptions) (*Joined, error) {
 	if o.Alias == "" {
 		o.Alias = o.Name
 	}
+	if protocol.ReservedName(o.Name) && !o.UniqueName {
+		return nil, ErrReservedName // before an invite is burned
+	}
 	viaInvite := protocol.IsInviteLink(link)
 	var (
 		server string
@@ -205,6 +208,9 @@ func (st *State) Add(server string, secret protocol.Secret, name, alias string) 
 }
 
 func (st *State) add(server string, secret protocol.Secret, name, alias, sid string) (*Membership, error) {
+	if protocol.ReservedName(name) {
+		return nil, ErrReservedName
+	}
 	if _, err := st.pickAlias(alias, false); err != nil {
 		return nil, err
 	}
