@@ -121,3 +121,12 @@ details p { color: var(--dim); font-size: 0.9rem; }
 #composer textarea { width: 100%; resize: vertical; }
 
 .error { color: var(--danger); font-size: 0.88rem; margin: 0; }
+
+.steps { margin: 0; padding-left: 1.4rem; }
+.steps li { margin: 0.2rem 0; }
+dl.install { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1rem; align-items: center; margin: 0.5rem 0 1.2rem; }
+dl.install dt { color: var(--dim); font-size: 0.85rem; }
+dl.install dd { margin: 0; min-width: 0; }
+dl.install dd.copyline { margin: 0; }
+a { color: var(--accent); }
+@media (max-width: 560px) { dl.install { grid-template-columns: 1fr; } dl.install dt { margin-top: 0.4rem; } }

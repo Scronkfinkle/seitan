@@ -32,6 +32,8 @@ type Options struct {
 	TrustProxy bool
 	// CreatesPerHour limits room creation per client IP.
 	CreatesPerHour int
+	// GoImport enables vanity import paths for `go install`; off when empty.
+	GoImport GoImport
 }
 
 type Server struct {
@@ -83,7 +85,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /r", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "index.html") })
 	mux.Handle("GET /static/", http.StripPrefix("/static/", files))
 
-	return securityHeaders(mux)
+	return securityHeaders(goGet(s.opts.GoImport, mux))
 }
 
 func securityHeaders(h http.Handler) http.Handler {

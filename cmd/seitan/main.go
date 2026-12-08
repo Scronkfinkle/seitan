@@ -387,12 +387,17 @@ func cmdServe(ctx context.Context, args []string) error {
 	createsPerHour := fs.Int("creates-per-hour", 60, "room creations allowed per client IP per hour")
 	allowNoExpiry := fs.Bool("allow-no-expiry", false, "let clients create rooms that never expire (rooms still vanish on restart)")
 	keepClosed := fs.Bool("keep-closed", false, "closing a room makes it read-only instead of deleting its messages")
+	goModule := fs.String("go-module", "", `answer "go get" vanity lookups for this module path (e.g. seitan.chat); off when empty`)
+	goRepo := fs.String("go-repo", "https://github.com/Scronkfinkle/seitan", "source repo for --go-module")
 	parse(fs, args)
 
 	limits := server.DefaultLimits
 	limits.AllowNoExpiry = *allowNoExpiry
 	limits.KeepClosed = *keepClosed
-	s := server.New(server.Options{Limits: limits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour})
+	s := server.New(server.Options{
+		Limits: limits, TrustProxy: *trustProxy, CreatesPerHour: *createsPerHour,
+		GoImport: server.GoImport{Module: *goModule, Repo: *goRepo},
+	})
 	go s.Run(ctx.Done())
 	hs := &http.Server{
 		Addr:              *addr,
