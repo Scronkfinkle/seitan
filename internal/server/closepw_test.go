@@ -170,19 +170,66 @@ func TestCloseFailuresRateLimited(t *testing.T) {
 			t.Fatalf("no token: %d", code)
 		}
 	}
-	for i := range server.MaxCloseFailures {
+	for i := range server.CloseFreeFailures + 1 {
 		if code, _ := rawDelete(t, ts, id, access, protocol.CloseToken("guess", id)); code != 403 {
 			t.Fatalf("guess %d: %d", i, code)
 		}
 	}
-	// Over budget: refused even with the right password, so guessing gains nothing.
+	// Locked out: refused even with the right password, so guessing gains nothing.
 	if code, msg := rawDelete(t, ts, id, access, protocol.CloseToken(closePW, id)); code != http.StatusTooManyRequests || msg == "" {
-		t.Fatalf("after %d failures: %d %q", server.MaxCloseFailures, code, msg)
+		t.Fatalf("after %d failures: %d %q", server.CloseFreeFailures+1, code, msg)
 	}
 	// A wrong access token still gets 404, not 429.
 	other, _ := protocol.NewSecret()
 	if code, _ := rawDelete(t, ts, id, other.AccessToken(), "x"); code != 404 {
 		t.Fatalf("wrong access token while limited: %d", code)
+	}
+}
+
+// One participant guessing wrong locks out only their own network: the
+// password holder, elsewhere, still closes the room. Clients are told apart
+// by X-Forwarded-For (trusted: the test connects from loopback).
+func TestCloseLockoutIsPerClient(t *testing.T) {
+	s, err := server.New(server.Options{Limits: server.DefaultLimits, TrustProxy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	sec, _ := protocol.NewSecret()
+	c := &client.Conn{Server: ts.URL, Secret: sec, HTTP: ts.Client()}
+	if _, err := c.Create(context.Background(), time.Hour, closePW); err != nil {
+		t.Fatal(err)
+	}
+	id := sec.RoomID()
+	del := func(from, pw string) int {
+		req, _ := http.NewRequest("DELETE", ts.URL+"/api/rooms/"+id, nil)
+		req.Header.Set("Authorization", "Bearer "+sec.AccessToken())
+		req.Header.Set(protocol.CloseTokenHeader, protocol.CloseToken(pw, id))
+		req.Header.Set("X-Forwarded-For", from)
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for range 20 {
+		del("198.51.100.7", "guess")
+	}
+	if code := del("198.51.100.7", closePW); code != http.StatusTooManyRequests {
+		t.Fatalf("attacker's right password while locked out: %d", code)
+	}
+	// Another host in the attacker's IPv6 /64 is the same client...
+	for range 20 {
+		del("2001:db8:1:2::1", "guess")
+	}
+	if code := del("2001:db8:1:2::ffff", closePW); code != http.StatusTooManyRequests {
+		t.Fatalf("same /64: %d", code)
+	}
+	// ...but the holder elsewhere is not affected.
+	if code := del("203.0.113.9", closePW); code != http.StatusNoContent {
+		t.Fatalf("holder's right password: %d", code)
 	}
 }
 

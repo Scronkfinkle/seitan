@@ -37,9 +37,17 @@ const (
 	SecretSize = 32
 	nonceSize  = 12
 
-	// MaxCiphertext bounds a single encoded message on the wire.
-	MaxCiphertext = 256 << 10
+	// MaxBody is the largest message body (UTF-8 bytes) clients send.
+	MaxBody = 64 << 10
+	// MaxCiphertext bounds a single encoded message on the wire: a MaxBody
+	// body plus generous room for the envelope (field names, sender id, name,
+	// timestamp: under 4 KiB) and JSON escaping (1/8 extra), nonce and tag,
+	// base64url-encoded. About 101 KiB.
+	MaxCiphertext = ((MaxBody+MaxBody/8+4<<10+nonceSize+16)*4 + 2) / 3
 )
+
+// MaxBodyText is MaxBody for error messages.
+const MaxBodyText = "64 KiB"
 
 var b64 = base64.RawURLEncoding
 
@@ -212,7 +220,7 @@ func (k Keys) sealBytes(pt []byte) (string, error) {
 	}
 	out := b64.EncodeToString(aead.Seal(nonce, nonce, pt, []byte(k.RoomID)))
 	if len(out) > MaxCiphertext {
-		return "", fmt.Errorf("message too large (%d bytes encoded, max %d)", len(out), MaxCiphertext)
+		return "", fmt.Errorf("message too large: max %s (%d bytes encrypted, max %d)", MaxBodyText, len(out), MaxCiphertext)
 	}
 	return out, nil
 }
@@ -317,4 +325,15 @@ type ListResponse struct {
 	Closed bool `json:"closed"`
 	// CloseProtected is set when closing the room requires a close password.
 	CloseProtected bool `json:"close_protected"`
+	// More is set when the relay stopped early (MaxListMessages or
+	// MaxListBytes): ask again with after = the last seq returned.
+	More bool `json:"more,omitempty"`
 }
+
+// A list response holds at most MaxListMessages messages and, past the first,
+// stops before their ciphertext would exceed MaxListBytes; ListResponse.More
+// then says there is more to page through.
+const (
+	MaxListMessages = 200
+	MaxListBytes    = 1 << 20
+)

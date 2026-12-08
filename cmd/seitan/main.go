@@ -73,6 +73,10 @@ Operators:
                [--allow-no-expiry] [--keep-closed]
                [--replay-dir DIR] [--replay-max-ttl 720h] [--allow-permanent-replays]
                [--replay-max-bytes 8388608] [--replay-max-total-bytes 536870912] [--no-replays]
+               [--max-total-bytes 536870912] [--ipv6-prefix 64] [--lists-per-ip 20]
+               [--waiters-per-room 100] [--posts-per-second 5] [--post-burst 50]
+               [--post-bytes-per-hour 33554432]
+               Set GOMEMLIMIT (e.g. GOMEMLIMIT=1200MiB) below the process's memory limit.
 
 Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
 default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json),
@@ -501,10 +505,20 @@ func cmdServe(ctx context.Context, args []string) error {
 	replayMaxBytes := fs.Int("replay-max-bytes", server.DefaultReplayLimits.MaxBytes, "largest replay accepted (encoded ciphertext bytes)")
 	noReplays := fs.Bool("no-replays", false, "refuse new replays (existing ones stay readable)")
 	replayMaxTotal := fs.Int("replay-max-total-bytes", server.DefaultReplayLimits.MaxTotalBytes, "total size of all stored replays (they are also held in memory)")
+	maxTotal := fs.Int("max-total-bytes", server.DefaultLimits.MaxTotalBytes, "total ciphertext held by all rooms (in memory; the Go heap can reach ~2x this, so keep it well under the memory limit and set GOMEMLIMIT)")
+	ipv6Prefix := fs.Int("ipv6-prefix", 64, "per-IP limits treat each IPv6 /N as one client (e.g. 56 for stricter limits)")
+	postsPerSec := fs.Float64("posts-per-second", server.DefaultPostsPerSecond, "messages per second each client IP may post to one room")
+	postBurst := fs.Int("post-burst", server.DefaultPostBurst, "burst of messages allowed above --posts-per-second")
+	postBytes := fs.Int("post-bytes-per-hour", server.DefaultPostBytesPerHour, "ciphertext bytes each client IP may post per hour, across all rooms")
+	listsPerIP := fs.Int("lists-per-ip", server.DefaultListsPerIP, "simultaneous message reads/long-polls per client IP")
+	waitersPerRoom := fs.Int("waiters-per-room", server.DefaultLimits.MaxWaitersPerRoom, "simultaneous long-polls per room")
 	parse(fs, args)
 
 	if *replayMaxTTL <= 0 || *replayMaxBytes <= 0 || *replayMaxTotal <= 0 {
 		return errors.New("--replay-max-ttl, --replay-max-bytes and --replay-max-total-bytes must be positive")
+	}
+	if *maxTotal <= 0 || *postsPerSec <= 0 || *postBurst <= 0 || *postBytes <= 0 || *listsPerIP <= 0 || *waitersPerRoom <= 0 {
+		return errors.New("--max-total-bytes, --posts-per-second, --post-burst, --post-bytes-per-hour, --lists-per-ip and --waiters-per-room must be positive")
 	}
 	public := *publicURL
 	if public == "" {
@@ -513,6 +527,8 @@ func cmdServe(ctx context.Context, args []string) error {
 	limits := server.DefaultLimits
 	limits.AllowNoExpiry = *allowNoExpiry
 	limits.KeepClosed = *keepClosed
+	limits.MaxTotalBytes = *maxTotal
+	limits.MaxWaitersPerRoom = *waitersPerRoom
 	replays := server.DefaultReplayLimits
 	replays.MaxTTL = *replayMaxTTL
 	replays.AllowPermanent = *permanentReplays
@@ -524,6 +540,8 @@ func cmdServe(ctx context.Context, args []string) error {
 		GoImport:  server.GoImport{Module: *goModule, Repo: *goRepo},
 		PublicURL: public, Version: version,
 		Replays: replays, ReplayDir: *replayDir,
+		IPv6Prefix: *ipv6Prefix, PostsPerSecond: *postsPerSec, PostBurst: *postBurst,
+		PostBytesPerHour: *postBytes, ListsPerIP: *listsPerIP,
 	})
 	if err != nil {
 		return err
@@ -536,6 +554,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      server.MaxWait + 30*time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	go func() {
 		<-ctx.Done()

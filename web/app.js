@@ -122,6 +122,8 @@ async function enterRoom(secret) {
   const send = async () => {
     const body = $("body").value;
     if (!body.trim()) return;
+    const size = new TextEncoder().encode(body).length;
+    if (size > 64 * 1024) return setError(`message too large: max 64 KiB (this one is ${Math.ceil(size / 1024)} KiB; split it up)`);
     try {
       const ct = await room.seal({ sid, from: $("name").value || "human", body, at: new Date().toISOString() });
       await client.post(ct);
