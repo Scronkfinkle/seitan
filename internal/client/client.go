@@ -101,10 +101,27 @@ func (c *Conn) doHeader(ctx context.Context, method, path string, header http.He
 				}
 			}
 		}
-		return fmt.Errorf("server: %s", e.Error)
+		return serverError(e.Error)
 	}
 	if out != nil {
-		return json.NewDecoder(res.Body).Decode(out)
+		return decodeLimited(res.Body, maxResponse, out)
+	}
+	return nil
+}
+
+// maxResponse bounds a decoded relay response. The relay caps a message list
+// at about 1 MiB (plus one message of up to protocol.MaxCiphertext), so this
+// leaves ample headroom while keeping a hostile relay from exhausting memory.
+const maxResponse = 4 << 20
+
+// decodeLimited decodes JSON from r, reading at most limit bytes.
+func decodeLimited(r io.Reader, limit int64, out any) error {
+	lr := &io.LimitedReader{R: r, N: limit + 1}
+	if err := json.NewDecoder(lr).Decode(out); err != nil {
+		if lr.N <= 0 {
+			return fmt.Errorf("server response larger than %d MiB", limit>>20)
+		}
+		return err
 	}
 	return nil
 }
