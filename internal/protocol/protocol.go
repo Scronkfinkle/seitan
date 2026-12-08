@@ -12,6 +12,8 @@
 // opt-in exception: a browser agent connected through the relay's hosted MCP
 // endpoint (internal/remotemcp) hands the relay the derived Keys (never the
 // secret) so it can seal and open on the agent's behalf.
+//
+// Invites (invite.go) wrap the room secret for short-lived, limited-use links.
 package protocol
 
 import (
@@ -127,11 +129,15 @@ func Link(server string, s Secret) string {
 	return strings.TrimRight(server, "/") + "/r#" + s.String()
 }
 
-// ParseLink splits a room URL into server base URL and secret.
+// ParseLink splits a room URL into server base URL and secret. Invite links
+// (/i#...) are rejected: their fragment is not a room secret.
 func ParseLink(link string) (server string, s Secret, err error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment == "" {
 		return "", s, errors.New("not a seitan link (expected https://host/r#secret)")
+	}
+	if IsInviteLink(link) {
+		return "", s, errors.New("this is an invite link (/i#...), not a room link")
 	}
 	s, err = ParseSecret(u.Fragment)
 	if err != nil {

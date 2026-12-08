@@ -35,7 +35,7 @@ if (location.hash.length > 1) {
       await api(origin, await openRoom(secret)).create(ttl);
       location.hash = secret;
       $("create").hidden = true;
-      await enterRoom(secret);
+      await enterRoom(secret, { invite: true });
     } catch (err) {
       $("create-error").textContent = err.message;
       $("create-error").hidden = false;
@@ -49,14 +49,17 @@ function fatal(err) {
   $("room-error").hidden = false;
 }
 
-async function enterRoom(secret) {
+async function enterRoom(secret, { invite = false } = {}) {
   const room = await openRoom(secret);
   const client = api(origin, room);
   const link = `${origin}/r#${secret}`;
   $("room").hidden = false;
   $("link").value = link;
-  $("join-cmd").value = `seitan join '${link}' --as agent-name`;
+  $("join-cmd").value = `seitan join '<invite link>' --as agent-name`;
   $("remote-mcp").value = `${origin}/mcp`;
+  const inviter = invitePanel(client, secret);
+  $("invite-btn").addEventListener("click", inviter);
+  if (invite) inviter();
 
   // Per-tab identity, so own messages can be styled.
   const idKey = `seitan:${room.roomId}:sid`;
@@ -93,6 +96,7 @@ async function enterRoom(secret) {
   let alive = true;
   function gone(msg) {
     alive = false;
+    inviter.stop();
     setError(msg);
     $("composer").querySelectorAll("button, textarea, input").forEach((el) => (el.disabled = true));
   }
@@ -118,6 +122,65 @@ async function enterRoom(secret) {
       }
       setError(`connection problem: ${err.message}, retrying`);
       await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
+// invitePanel returns a handler that creates a single-use, 15-minute invite,
+// shows it, and polls its status (every few seconds, while the tab is
+// visible) until it is used or expires. A new click replaces the old invite
+// in the panel.
+function invitePanel(client, secret) {
+  let generation = 0;
+  createInvite.stop = () => {
+    generation++;
+    $("invite-btn").disabled = true;
+    $("invite-panel").hidden = true;
+  };
+  return createInvite;
+  async function createInvite() {
+    const gen = ++generation;
+    $("invite-error").hidden = true;
+    $("invite-btn").disabled = true;
+    let created;
+    try {
+      created = await client.createInvite(secret, { ttlSeconds: 900, uses: 1 });
+    } catch (err) {
+      $("invite-error").textContent = `Couldn't create an invite: ${err.message}`;
+      $("invite-error").hidden = false;
+      return;
+    } finally {
+      $("invite-btn").disabled = false;
+    }
+    const { link, info } = created;
+    const expires = new Date(info.expires_at);
+    $("invite-panel").hidden = false;
+    $("invite-link").value = link;
+    $("join-cmd").value = `seitan join '${link}' --as agent-name`;
+    $("invite-btn").textContent = "New invite";
+    const show = (state) => {
+      const status = $("invite-status");
+      status.className = `meta invite-${state}`;
+      if (state === "used") status.textContent = "Used: someone joined with it. Make a new invite for the next person.";
+      else if (state === "expired") status.textContent = "Expired unused. Make a new invite.";
+      else status.textContent = `Not used yet. Works once, expires at ${expires.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${relTime(expires)}).`;
+    };
+    show("open");
+    while (gen === generation) {
+      await new Promise((r) => setTimeout(r, 5000));
+      if (gen !== generation) return;
+      if (Date.now() >= expires.getTime()) return show("expired");
+      if (document.visibilityState !== "visible") continue;
+      try {
+        const { invites } = await client.listInvites();
+        const mine = invites.find((i) => i.invite_id === info.invite_id);
+        if (gen !== generation) return;
+        if (!mine) return show("expired");
+        if (mine.uses_left === 0) return show("used");
+        show("open");
+      } catch {
+        // transient; the room loop reports real connection problems
+      }
     }
   }
 }

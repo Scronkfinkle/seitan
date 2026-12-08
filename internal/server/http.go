@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -31,6 +32,8 @@ type Options struct {
 	TrustProxy bool
 	// CreatesPerHour limits room creation per client IP.
 	CreatesPerHour int
+	// InvitesPerHour limits invite creation per client IP (default 120).
+	InvitesPerHour int
 	// PublicURL is the relay's public origin (e.g. https://seitan.chat), used
 	// as the OAuth issuer and MCP resource URL. Default http://localhost:8080.
 	PublicURL string
@@ -47,6 +50,8 @@ type Server struct {
 	store *Store
 	opts  Options
 	rl    *ratelimit.Limiter
+	// inviteRL limits invite creation per client IP.
+	inviteRL *ratelimit.Limiter
 	// remote serves the hosted (not end-to-end encrypted) MCP endpoint and
 	// its OAuth authorization server.
 	remote *remotemcp.Handler
@@ -56,10 +61,17 @@ func New(opts Options) (*Server, error) {
 	if opts.CreatesPerHour == 0 {
 		opts.CreatesPerHour = 60
 	}
+	if opts.InvitesPerHour == 0 {
+		opts.InvitesPerHour = 120
+	}
 	if opts.PublicURL == "" {
 		opts.PublicURL = "http://localhost:8080"
 	}
-	s := &Server{store: NewStore(opts.Limits), opts: opts, rl: ratelimit.New(opts.CreatesPerHour, time.Hour)}
+	s := &Server{
+		store: NewStore(opts.Limits), opts: opts,
+		rl:       ratelimit.New(opts.CreatesPerHour, time.Hour),
+		inviteRL: ratelimit.New(opts.InvitesPerHour, time.Hour),
+	}
 	ro := opts.Remote
 	ro.PublicURL, ro.Version, ro.ClientIP = opts.PublicURL, opts.Version, s.clientIP
 	remote, err := remotemcp.New(s.store, ro)
@@ -85,6 +97,7 @@ func (s *Server) Run(done <-chan struct{}) {
 		case <-t.C:
 			s.store.Sweep()
 			s.rl.Sweep()
+			s.inviteRL.Sweep()
 			s.remote.Sweep()
 		case <-done:
 			return
@@ -98,6 +111,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.post)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.list)
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.delete)
+	mux.HandleFunc("POST /api/rooms/{id}/invites", s.createInvite)
+	mux.HandleFunc("GET /api/rooms/{id}/invites", s.listInvites)
+	mux.HandleFunc("POST /api/invites/{id}/redeem", s.redeemInvite)
 	mux.HandleFunc("GET /api/info", s.info)
 	// Hosted MCP for browser agents at /mcp, plus its OAuth endpoints; see
 	// internal/remotemcp.
@@ -109,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /static/consent.html", http.NotFound) // a template, served at /oauth/authorize
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/r", http.StatusFound) })
 	mux.HandleFunc("GET /r", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "index.html") })
+	mux.HandleFunc("GET /i", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, static, "invite.html") })
+	mux.HandleFunc("GET /static/invite.html", http.NotFound) // served at /i
 	mux.Handle("GET /static/", http.StripPrefix("/static/", files))
 
 	return securityHeaders(goGet(s.opts.GoImport, mux))
@@ -194,6 +212,56 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+var inviteCTRe = regexp.MustCompile(fmt.Sprintf(`^[A-Za-z0-9_-]{%d}$`, protocol.InvitePayloadLen))
+
+func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
+	var req protocol.CreateInviteRequest
+	if !readJSON(w, r, &req, 1<<10) {
+		return
+	}
+	if !roomIDRe.MatchString(req.InviteID) || !inviteCTRe.MatchString(req.Ciphertext) {
+		httpErr(w, http.StatusBadRequest, "invalid invite_id or ciphertext")
+		return
+	}
+	if req.Uses < 0 || req.Uses > protocol.MaxInviteUses || req.TTLSeconds < 0 {
+		httpErr(w, http.StatusBadRequest, fmt.Sprintf("uses must be 1..%d and ttl_seconds non-negative", protocol.MaxInviteUses))
+		return
+	}
+	if !s.inviteRL.Allow(s.clientIP(r)) {
+		httpErr(w, http.StatusTooManyRequests, "too many invites created, try later")
+		return
+	}
+	info, err := s.store.CreateInvite(r.PathValue("id"), bearer(r), req.InviteID, req.Ciphertext, time.Duration(req.TTLSeconds)*time.Second, req.Uses)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, info)
+}
+
+func (s *Server) listInvites(w http.ResponseWriter, r *http.Request) {
+	invites, err := s.store.Invites(r.PathValue("id"), bearer(r))
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.InviteList{Invites: invites})
+}
+
+func (s *Server) redeemInvite(w http.ResponseWriter, r *http.Request) {
+	ct, err := s.store.RedeemInvite(r.PathValue("id"))
+	switch {
+	case errors.Is(err, ErrInviteNotFound):
+		httpErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrInviteUsed):
+		httpErr(w, http.StatusGone, err.Error())
+	case err != nil:
+		storeErr(w, err)
+	default:
+		writeJSON(w, http.StatusOK, protocol.RedeemResponse{Ciphertext: ct})
+	}
+}
+
 // info tells clients which optional features this relay enables.
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	l := s.store.Limits()
@@ -247,8 +315,10 @@ func storeErr(w http.ResponseWriter, err error) {
 		httpErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrFull):
 		httpErr(w, http.StatusInsufficientStorage, err.Error())
-	case errors.Is(err, ErrNoExpiryDisabled):
+	case errors.Is(err, ErrNoExpiryDisabled), errors.Is(err, ErrBadInvite):
 		httpErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrTooManyInvites):
+		httpErr(w, http.StatusTooManyRequests, err.Error())
 	default:
 		slog.Error("store", "err", err)
 		httpErr(w, http.StatusInternalServerError, "internal error")
