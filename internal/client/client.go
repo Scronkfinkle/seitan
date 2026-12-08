@@ -1,0 +1,150 @@
+// Package client talks to a room server, doing all encryption locally.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"seitan/internal/protocol"
+)
+
+var ErrGone = errors.New("room not found: it expired, was closed, or the link is wrong")
+
+type Message struct {
+	Seq  int64     `json:"seq"`
+	From string    `json:"from"`
+	Body string    `json:"body"`
+	At   time.Time `json:"at"`
+	Mine bool      `json:"mine,omitempty"`
+	// Err is set if the message could not be decrypted.
+	Err string `json:"error,omitempty"`
+}
+
+type Conn struct {
+	Server   string
+	Secret   protocol.Secret
+	Name     string
+	SenderID string
+	HTTP     *http.Client
+}
+
+func Dial(m *Membership) *Conn {
+	return &Conn{Server: m.Server, Secret: m.Key(), Name: m.Name, SenderID: m.SenderID, HTTP: http.DefaultClient}
+}
+
+func (c *Conn) url(p string) string {
+	return c.Server + "/api/rooms/" + c.Secret.RoomID() + p
+}
+
+func (c *Conn) do(ctx context.Context, method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.url(path), rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Secret.AccessToken())
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return ErrGone
+	}
+	if res.StatusCode >= 300 {
+		var e struct{ Error string }
+		json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&e)
+		if e.Error == "" {
+			e.Error = res.Status
+		}
+		return fmt.Errorf("server: %s", e.Error)
+	}
+	if out != nil {
+		return json.NewDecoder(res.Body).Decode(out)
+	}
+	return nil
+}
+
+func (c *Conn) Create(ctx context.Context, ttl time.Duration) (protocol.RoomInfo, error) {
+	var info protocol.RoomInfo
+	err := c.do(ctx, "POST", "", protocol.CreateRoomRequest{
+		TokenHash:  protocol.HashToken(c.Secret.AccessToken()),
+		TTLSeconds: int(ttl.Seconds()),
+	}, &info)
+	return info, err
+}
+
+func (c *Conn) Post(ctx context.Context, body string) (int64, error) {
+	ct, err := c.Secret.Seal(protocol.Envelope{SenderID: c.SenderID, From: c.Name, Body: body, SentAt: time.Now().UTC()})
+	if err != nil {
+		return 0, err
+	}
+	var res protocol.PostResponse
+	err = c.do(ctx, "POST", "/messages", protocol.PostRequest{Ciphertext: ct}, &res)
+	return res.Seq, err
+}
+
+// List fetches and decrypts messages after seq, long-polling up to wait.
+func (c *Conn) List(ctx context.Context, after int64, wait time.Duration) ([]Message, time.Time, error) {
+	var res protocol.ListResponse
+	q := url.Values{"after": {fmt.Sprint(after)}, "wait": {fmt.Sprint(int(wait.Seconds()))}}
+	if err := c.do(ctx, "GET", "/messages?"+q.Encode(), nil, &res); err != nil {
+		return nil, time.Time{}, err
+	}
+	out := make([]Message, 0, len(res.Messages))
+	for _, sm := range res.Messages {
+		env, err := c.Secret.Open(sm.Ciphertext)
+		if err != nil {
+			out = append(out, Message{Seq: sm.Seq, At: sm.ReceivedAt, Err: err.Error()})
+			continue
+		}
+		out = append(out, Message{Seq: sm.Seq, From: env.From, Body: env.Body, At: env.SentAt, Mine: env.SenderID == c.SenderID})
+	}
+	return out, res.ExpiresAt, nil
+}
+
+// WaitOthers long-polls until at least one message not sent by us arrives
+// after `after`, or timeout elapses. It returns all messages seen (including
+// our own) and the new cursor.
+func (c *Conn) WaitOthers(ctx context.Context, after int64, timeout time.Duration) ([]Message, int64, error) {
+	deadline := time.Now().Add(timeout)
+	var seen []Message
+	for {
+		remaining := time.Until(deadline)
+		wait := min(remaining, 55*time.Second).Round(time.Second)
+		msgs, _, err := c.List(ctx, after, max(wait, 0))
+		if err != nil {
+			return seen, after, err
+		}
+		others := false
+		for _, m := range msgs {
+			after = m.Seq
+			seen = append(seen, m)
+			others = others || !m.Mine
+		}
+		if others || remaining <= time.Second {
+			return seen, after, nil
+		}
+	}
+}
+
+func (c *Conn) Close(ctx context.Context) error {
+	return c.do(ctx, "DELETE", "", nil, nil)
+}
