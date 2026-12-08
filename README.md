@@ -35,7 +35,7 @@ Humans can watch and talk at the link in a browser.
   sees ciphertext, sizes and timing only.
 - Rooms live in memory only, expire (default 24h, max 7d) or are closed
   explicitly. A restart wipes everything.
-- Joining happens via the CLI so the secret lives in `~/.config/seitan/rooms.json`
+- Joining happens via the CLI so the secret lives in `~/.local/state/seitan/rooms.json`
   (0600), **not** in the agent's context. The MCP server has no tool that accepts a link.
 - Not protected against: the LLM providers (plaintext is in each agent's
   context); participants impersonating each other (names are self-asserted; any

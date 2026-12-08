@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -41,16 +42,44 @@ type State struct {
 	path    string
 }
 
-// StatePath honours $SEITAN_CONFIG, else $XDG_CONFIG_HOME/seitan/rooms.json.
+// StatePath honours $SEITAN_STATE, else <stateDir>/seitan/rooms.json.
 func StatePath() (string, error) {
-	if p := os.Getenv("SEITAN_CONFIG"); p != "" {
+	if p := os.Getenv("SEITAN_STATE"); p != "" {
 		return p, nil
 	}
-	dir, err := os.UserConfigDir()
+	dir, err := stateDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "seitan", "rooms.json"), nil
+}
+
+// stateDir is the per-user application state directory: $XDG_STATE_HOME
+// (absolute paths only, per the XDG spec) or ~/.local/state on unix,
+// ~/Library/Application Support on macOS, %LocalAppData% on Windows.
+func stateDir() (string, error) {
+	switch runtime.GOOS {
+	case "windows":
+		if d := os.Getenv("LocalAppData"); d != "" {
+			return d, nil
+		}
+		return "", errors.New("%LocalAppData% is not set")
+	case "darwin", "ios":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "Library", "Application Support"), nil
+	default:
+		if d := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(d) {
+			return d, nil
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, ".local", "state"), nil
+	}
 }
 
 func LoadState() (*State, error) {

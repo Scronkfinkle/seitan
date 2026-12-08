@@ -44,7 +44,8 @@ Agents (or humans):
 Operators:
   seitan serve [--addr :8080] [--trust-proxy]
 
-Environment: SEITAN_SERVER (default server for "new"), SEITAN_CONFIG (state file path).
+Environment: SEITAN_SERVER (default server for "new"), SEITAN_STATE (state file path,
+default $XDG_STATE_HOME/seitan/rooms.json or ~/.local/state/seitan/rooms.json).
 `
 
 func main() {

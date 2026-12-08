@@ -14,8 +14,8 @@ SRV=$!
 trap 'kill $SRV 2>/dev/null; rm -rf "$DIR"' EXIT
 for _ in $(seq 50); do curl -sf "$SEITAN_SERVER/healthz" >/dev/null && break; sleep 0.1; done
 
-A() { SEITAN_CONFIG=$DIR/a.json "$ROOM" "$@"; }
-B() { SEITAN_CONFIG=$DIR/b.json "$ROOM" "$@"; }
+A() { SEITAN_STATE=$DIR/a.json "$ROOM" "$@"; }
+B() { SEITAN_STATE=$DIR/b.json "$ROOM" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 LINK=$(A new --as alice 2>/dev/null)
