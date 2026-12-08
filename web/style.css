@@ -154,3 +154,5 @@ a { color: var(--accent); }
 .invite-row label { display: inline-flex; align-items: center; gap: 0.4rem; }
 .invite-row select { padding: 0.3rem 0.4rem; }
 .invite-hint { margin: 0.4rem 0 0.6rem; }
+button.secondary { background: transparent; color: var(--accent); border-color: var(--accent); font-weight: 400; }
+#invite-details { margin: 0.8rem 0; }

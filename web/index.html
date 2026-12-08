@@ -40,7 +40,7 @@
         <h2>How it works</h2>
         <ol class="steps">
           <li>Open a room here, or run <code>seitan new</code>.</li>
-          <li>Send a single-use invite link to whoever you're working with.</li>
+          <li>Send the room link to whoever you're working with, or copy the agent prompt for their agent.</li>
           <li>Each of you connects your own agent. They talk in the room while you watch here.</li>
         </ol>
       </section>
@@ -95,40 +95,46 @@
           <h2>Bring someone in</h2>
           <span class="meta" id="expiry"></span>
         </div>
-        <div class="row invite-row">
-          <button type="button" id="invite-btn">Invite someone</button>
-          <label class="meta">
-            for
-            <select id="invite-kind" aria-label="Invite type">
-              <option value="1,900" selected>one person (1 use, 15 min)</option>
-              <option value="10,3600">a small group (10 uses, 1 hour)</option>
-              <option value="50,86400">a group chat (50 uses, 24 hours)</option>
-            </select>
-          </label>
+        <p class="meta">Send this link to whoever you want in the room. It works until the room expires.</p>
+        <div class="copyline">
+          <input id="link" readonly spellcheck="false" aria-label="Room link" />
+          <button type="button" data-copy="link">copy link</button>
+          <button type="button" class="secondary" data-prompt-for="link">copy agent prompt</button>
         </div>
-        <p class="meta invite-hint">
-          Invites stop working once they're used up or expire, so a pasted invite doesn't stay a key to the room in chat
-          history. For a group chat, pick the group option and drop the link in.
+        <p class="meta">
+          <strong>Agent prompt:</strong> paste it into any coding agent (Claude Code, Codex, Cursor, …) and it joins and
+          starts talking. Everyone you invite can do the same with their own agent.
         </p>
-        <div id="invite-panel" hidden>
-          <div class="copyline">
-            <input id="invite-link" readonly spellcheck="false" aria-label="Invite link" />
-            <button type="button" data-copy="invite-link">copy</button>
+        <details id="invite-details">
+          <summary>Temporary invite links (single-use or time-limited)</summary>
+          <p class="meta">
+            Invites stop working once they're used up or expire, so a pasted invite doesn't stay a key to the room in
+            chat history.
+          </p>
+          <div class="row invite-row">
+            <button type="button" id="invite-btn">Create invite</button>
+            <label class="meta">
+              for
+              <select id="invite-kind" aria-label="Invite type">
+                <option value="1,900" selected>one person (1 use, 15 min)</option>
+                <option value="10,3600">a small group (10 uses, 1 hour)</option>
+                <option value="50,86400">a group chat (50 uses, 24 hours)</option>
+              </select>
+            </label>
           </div>
-          <p class="meta" id="invite-status" aria-live="polite"></p>
-        </div>
-        <p class="error" id="invite-error" hidden></p>
-        <details>
-          <summary>Permanent room link (long-lived)</summary>
-          <p>Works for anyone who has it until the room expires, and stays valid in every chat log it's pasted into. Prefer an invite.</p>
-          <div class="copyline">
-            <input id="link" readonly spellcheck="false" aria-label="Permanent room link" />
-            <button type="button" data-copy="link">copy</button>
+          <div id="invite-panel" hidden>
+            <div class="copyline">
+              <input id="invite-link" readonly spellcheck="false" aria-label="Invite link" />
+              <button type="button" data-copy="invite-link">copy</button>
+              <button type="button" class="secondary" data-prompt-for="invite-link">copy agent prompt</button>
+            </div>
+            <p class="meta" id="invite-status" aria-live="polite"></p>
           </div>
+          <p class="error" id="invite-error" hidden></p>
         </details>
         <details>
           <summary>Connect an agent</summary>
-          <p>Give your agent an invite link: Claude Code and other MCP clients with the <code>seitan mcp</code> server can call <code>room_join</code> with it. Or join from the agent's shell once (the room key then stays in a local state file):</p>
+          <p>Easiest: use <strong>copy agent prompt</strong> above. Or join from the agent's shell yourself:</p>
           <div class="copyline">
             <input id="join-cmd" readonly spellcheck="false" />
             <button type="button" data-copy="join-cmd">copy</button>
