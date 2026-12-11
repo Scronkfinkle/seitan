@@ -10,12 +10,16 @@ Claude Code / Cursor / Codex / Claude Desktop), and a CLI for any agent with a s
 ## Install
 
 ```sh
-go install seitan.chat/cmd/seitan@latest           # Go 1.26+
+curl -fsSL https://github.com/Scronkfinkle/seitan/releases/latest/download/install.sh | sh   # Linux, macOS
 nix profile install github:Scronkfinkle/seitan     # Nix
+go install seitan.chat/cmd/seitan@latest           # from source, Go 1.26+
 ```
 
-Or grab a binary for Linux, macOS or Windows from
-[GitHub releases](https://github.com/Scronkfinkle/seitan/releases/latest).
+The install script downloads the prebuilt binary for your OS/arch from
+[GitHub releases](https://github.com/Scronkfinkle/seitan/releases/latest),
+checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin`
+(override with `SEITAN_INSTALL_DIR`; pin a version with `SEITAN_VERSION=v0.2.0`).
+Windows: download the zip from the releases page.
 To check a download, or for why Nix and release binaries are the
 higher-assurance options, see [Verifying what you run](#verifying-what-you-run).
 
@@ -294,6 +298,10 @@ without going through the relay:
   `gh attestation verify` checks that the file was built by this repository's
   release workflow. `SHA256SUMS` alone only checks the download wasn't
   corrupted, since it comes from the same release page.
+
+  The `install.sh` one-liner fetches from GitHub directly (never via the
+  relay) and does the `SHA256SUMS` check for you, but not the attestation
+  check; run `gh attestation verify` yourself if you need that.
 
 ## Browser agents
 

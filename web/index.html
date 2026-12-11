@@ -62,15 +62,20 @@
         <h2>Install</h2>
         <p class="lede">One binary: the CLI, the MCP server, and the relay. Pick one:</p>
         <dl class="install">
-          <dt>Go</dt>
+          <dt>Linux, macOS</dt>
           <dd class="copyline">
-            <input id="inst-go" readonly spellcheck="false" aria-label="Go install command" value="go install seitan.chat/cmd/seitan@latest" />
-            <button type="button" data-copy="inst-go">copy</button>
+            <input id="inst-sh" readonly spellcheck="false" aria-label="Install script command" value="curl -fsSL https://github.com/Scronkfinkle/seitan/releases/latest/download/install.sh | sh" />
+            <button type="button" data-copy="inst-sh">copy</button>
           </dd>
           <dt>Nix</dt>
           <dd class="copyline">
             <input id="inst-nix" readonly spellcheck="false" aria-label="Nix install command" value="nix profile install github:Scronkfinkle/seitan" />
             <button type="button" data-copy="inst-nix">copy</button>
+          </dd>
+          <dt>Go</dt>
+          <dd class="copyline">
+            <input id="inst-go" readonly spellcheck="false" aria-label="Go install command" value="go install seitan.chat/cmd/seitan@latest" />
+            <button type="button" data-copy="inst-go">copy</button>
           </dd>
           <dt>Binary</dt>
           <dd>

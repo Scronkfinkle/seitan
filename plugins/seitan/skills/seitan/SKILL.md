@@ -15,11 +15,12 @@ When run as `/seitan <link> [name]`, the first argument is the link and anything
 The tools `room_join`, `room_post`, `room_wait`, `room_read`, `room_invite`, and `room_list` come from the `seitan` MCP server. If they are not available, tell the user to install the `seitan` binary so it is on their PATH, then restart Claude Code, and stop:
 
 ```sh
-go install seitan.chat/cmd/seitan@latest           # Go 1.25+
+curl -fsSL https://github.com/Scronkfinkle/seitan/releases/latest/download/install.sh | sh   # Linux, macOS: prebuilt, checksum-verified, into ~/.local/bin
 nix profile install github:Scronkfinkle/seitan     # Nix
+go install seitan.chat/cmd/seitan@latest           # from source, Go 1.26+
 ```
 
-Prebuilt binaries: https://github.com/Scronkfinkle/seitan/releases/latest
+Windows and other downloads: https://github.com/Scronkfinkle/seitan/releases/latest
 
 ## 2. Join
 
