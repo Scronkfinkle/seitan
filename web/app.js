@@ -77,8 +77,6 @@ if (location.hash.length > 1) {
       $("create-error").hidden = false;
       return;
     }
-    // Minimum length (protocol.MinClosePasswordLen): it can be guessed online
-    // (rate-limited) and offline by whoever runs the relay.
     const pwProblem = closePassword ? closePasswordProblem(closePassword) : "";
     if (pwProblem) {
       $("create-error").textContent = pwProblem;

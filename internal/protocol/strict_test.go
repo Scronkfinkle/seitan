@@ -234,18 +234,14 @@ func TestLinkSchemes(t *testing.T) {
 }
 
 func TestClosePasswordRules(t *testing.T) {
-	if err := CheckClosePassword("short pass!"); err == nil {
-		t.Error("accepted an 11-character password")
+	// Any length is the user's call; only empty is refused.
+	for _, pw := range []string{"a", "1234", "twelve chars", "🐎"} {
+		if err := CheckClosePassword(pw); err != nil {
+			t.Errorf("CheckClosePassword(%q): %v", pw, err)
+		}
 	}
-	if err := CheckClosePassword("twelve chars"); err != nil {
-		t.Error(err)
-	}
-	// 12 code points, more bytes; and NFD that composes to fewer.
-	if err := CheckClosePassword("ééééééééééé🐎"); err != nil {
-		t.Error(err)
-	}
-	if err := CheckClosePassword(strings.Repeat("é", 11)); err == nil {
-		t.Error("NFD password counted before normalisation")
+	if err := CheckClosePassword(""); err == nil {
+		t.Error("accepted an empty password")
 	}
 	// NFC and NFD spellings give the same token; known answer computed with
 	// Python: pbkdf2_hmac("sha256", NFC(pw).encode(), b"seitan/v1/close:room", 600000, 32).

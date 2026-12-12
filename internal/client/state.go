@@ -171,8 +171,28 @@ func LoadState() (*State, error) {
 	if st.Rooms == nil {
 		st.Rooms = map[string]*Membership{}
 	}
+	// A hand-edited or truncated entry would otherwise panic in Key() in
+	// the middle of an operation (taking `seitan mcp` down with it). It's
+	// unusable without its secret, so drop it; the next Save removes it.
+	for alias, m := range st.Rooms {
+		if m == nil {
+			delete(st.Rooms, alias)
+			continue
+		}
+		if _, err := protocol.ParseSecret(m.Secret); err != nil {
+			delete(st.Rooms, alias)
+			if _, seen := warnedCorrupt.LoadOrStore(path+"\x00"+alias, true); !seen {
+				fmt.Fprintf(os.Stderr, "seitan: ignoring room %q in %s: its saved key is corrupt; rejoin with the room link\n", alias, path)
+			}
+		}
+	}
+	// Default may now name a dropped room; leave it, so Get reports that
+	// room as missing rather than silently picking some other room.
 	return st, nil
 }
+
+// warnedCorrupt dedupes LoadState's corrupt-entry warning per process.
+var warnedCorrupt sync.Map
 
 // Save writes atomically with owner-only permissions.
 func (st *State) Save() error {

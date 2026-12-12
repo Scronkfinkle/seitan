@@ -80,3 +80,37 @@ func TestStatePath(t *testing.T) {
 		})
 	}
 }
+
+// TestCorruptStateEntry: a room whose saved secret doesn't parse is dropped
+// on load instead of panicking later in Key() (and taking `seitan mcp` down).
+func TestCorruptStateEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rooms.json")
+	t.Setenv("SEITAN_STATE", path)
+	st, err := LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := protocol.NewSecret()
+	if _, err := st.Add("https://x", secret, "claude", "good"); err != nil {
+		t.Fatal(err)
+	}
+	st.Rooms["bad"] = &Membership{Alias: "bad", Server: "https://x", Secret: "truncat", Name: "claude"}
+	st.Rooms["nil"] = nil
+	st.Default = "bad"
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Rooms) != 1 || st.Rooms["good"] == nil {
+		t.Fatalf("rooms = %v", st.Rooms)
+	}
+	// The default still names the dropped room, so it errors rather than
+	// silently falling back to the only remaining room.
+	if _, err := st.Get(""); err == nil {
+		t.Fatal("Get(\"\") picked another room for a dropped default")
+	}
+	_ = Dial(st.Rooms["good"]).Secret
+}

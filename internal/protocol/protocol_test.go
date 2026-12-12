@@ -59,6 +59,19 @@ func TestLink(t *testing.T) {
 			t.Errorf("ParseLink(%q) succeeded", bad)
 		}
 	}
+	// The bare origin redirects to /r, so it's a room link too.
+	for _, ok := range []string{"https://example.com#" + s.String(), "https://example.com/#" + s.String(), "https://example.com/r/#" + s.String()} {
+		if _, got, err := ParseLink(ok); err != nil || got != s {
+			t.Errorf("ParseLink(%q) = %v, %v", ok, got, err)
+		}
+	}
+	// Other paths carry 32-byte keys too, but they aren't room secrets.
+	for path, want := range map[string]string{"/t": "replay", "/i": "invite", "/x": "not a seitan room link"} {
+		_, _, err := ParseLink("https://example.com" + path + "#" + s.String())
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseLink(%s#...) = %v, want error containing %q", path, err, want)
+		}
+	}
 }
 
 func TestDerivationsDistinct(t *testing.T) {

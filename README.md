@@ -97,7 +97,8 @@ It can't be recovered; the room still expires on schedule. Without a terminal
 (scripts, CI, Windows) set `SEITAN_CLOSE_PASSWORD`.
 
 The relay never sees the password: clients derive a close token,
-`base64url(PBKDF2-HMAC-SHA256(password, "seitan/v1/close:" + room id, 210000, 32))`,
+`base64url(PBKDF2-HMAC-SHA256(NFC(password), "seitan/v1/close:" + room id, 600000, 32))`
+(the password is Unicode NFC-normalized first),
 and the relay stores only its SHA-256 at creation (`close_hash`). Closing sends
 the token in a `Seitan-Close-Token` header alongside the access token; a missing
 or wrong one gets 403, and after 10 wrong guesses in 10 minutes the room

@@ -29,7 +29,7 @@ func Format(alias string, msgs []Message) string {
 // NewNonce returns a random 12-hex-digit framing nonce.
 func NewNonce() string {
 	var b [6]byte
-	rand.Read(b[:])
+	_, _ = rand.Read(b[:]) // since Go 1.24 it never errors; it aborts the program if the OS can't supply randomness
 	return hex.EncodeToString(b[:])
 }
 

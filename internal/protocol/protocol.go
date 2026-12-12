@@ -31,7 +31,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -146,23 +145,21 @@ func HashToken(token string) string {
 // systems that compose differently (é vs e+◌́) gives the same token.
 // web/room.js closeToken must produce identical output.
 //
-// The relay stores a hash of the token, so whoever runs it can guess
-// passwords offline at the cost of 600k PBKDF2 rounds per guess; online
-// guessing is rate-limited. Hence the minimum length.
+// A close password is a convenience against griefing, not a security
+// boundary: guessing it only lets someone who already has the room's access
+// token end the room early, which expiry does anyway. It grants no read or
+// post access. So there's no strength rule; guessing is just rate-limited.
 const (
 	CloseTokenHeader     = "Seitan-Close-Token"
 	closeTokenIterations = 600_000
 	closeTokenSalt       = "seitan/v1/close:"
-	// MinClosePasswordLen is the shortest close password clients accept
-	// when creating a room, in characters (Unicode code points, after NFC).
-	MinClosePasswordLen = 12
 )
 
-// CheckClosePassword reports whether password is acceptable for a new room.
-// web/app.js applies the same rule in the create form.
+// CheckClosePassword reports whether password is acceptable for a new room:
+// any length, but not empty. web/room.js closePasswordProblem matches.
 func CheckClosePassword(password string) error {
-	if n := utf8.RuneCountInString(norm.NFC.String(password)); n < MinClosePasswordLen {
-		return fmt.Errorf("close password too short (%d characters): use at least %d, e.g. a few random words", n, MinClosePasswordLen)
+	if password == "" {
+		return errors.New("close password is empty")
 	}
 	return nil
 }
@@ -187,15 +184,23 @@ func Link(server string, s Secret) string {
 	return strings.TrimRight(server, "/") + "/r#" + s.String()
 }
 
-// ParseLink splits a room URL into server base URL and secret. Invite links
-// (/i#...) are rejected: their fragment is not a room secret.
+// ParseLink splits a room URL into server base URL and secret. Only /r (and
+// the bare origin, which the relay redirects to /r) are room links; invite
+// (/i) and replay (/t) fragments are other kinds of keys and would derive a
+// room id that doesn't exist.
 func ParseLink(link string) (server string, s Secret, err error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment == "" {
 		return "", s, errors.New("not a seitan link (expected https://host/r#secret)")
 	}
-	if IsInviteLink(link) {
+	switch strings.TrimRight(u.Path, "/") {
+	case "/r", "":
+	case "/i":
 		return "", s, errors.New("this is an invite link (/i#...), not a room link")
+	case "/t":
+		return "", s, errors.New("this is a read-only replay link (/t#...), not a room; open it with `seitan replay show`")
+	default:
+		return "", s, fmt.Errorf("not a seitan room link: path %q (expected https://host/r#secret)", u.Path)
 	}
 	if err := checkScheme(u); err != nil {
 		return "", s, err
@@ -304,7 +309,7 @@ func (k Keys) aead() (cipher.AEAD, error) {
 // NewSenderID returns a random participant id.
 func NewSenderID() string {
 	var b [9]byte
-	rand.Read(b[:])
+	_, _ = rand.Read(b[:]) // since Go 1.24 it never errors; it aborts the program if the OS can't supply randomness
 	return b64.EncodeToString(b[:])
 }
 

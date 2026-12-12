@@ -69,9 +69,9 @@ assert.equal(await closeToken("password", "room"), "lbO8UAYLbBtfryzSm1IGcnIEtuao
 assert.notEqual(sv.close_password_nfc, sv.close_password_nfd);
 assert.equal(await closeToken(sv.close_password_nfc, "room"), sv.close_token_nfc_ans, "close token NFC");
 assert.equal(await closeToken(sv.close_password_nfd, "room"), sv.close_token_nfc_ans, "close token NFD");
-assert.match(closePasswordProblem("short pass!"), /at least 12/);
+assert.equal(closePasswordProblem("a"), "", "any length is accepted");
 assert.equal(closePasswordProblem("twelve chars"), "");
-assert.match(closePasswordProblem(("e" + String.fromCharCode(0x301)).repeat(11)), /too short/, "length counted after NFC");
+assert.match(closePasswordProblem(""), /empty/);
 assert.notEqual(await closeToken(v.close_password, "other-room"), v.close_token, "close token bound to room");
 
 // Replays: same id derivation; snapshots open across languages, bound to the id.

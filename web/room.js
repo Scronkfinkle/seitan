@@ -264,15 +264,9 @@ export function freeName(name, taken) {
   for (let i = 2; ; i++) if (free(`${name}-${i}`)) return `${name}-${i}`;
 }
 
-/** Shortest close password accepted for a new room (protocol.MinClosePasswordLen), in code points after NFC. */
-export const MIN_CLOSE_PASSWORD_LEN = 12;
-
-/** "" if `password` is acceptable as a new room's close password, else why not (protocol.CheckClosePassword). */
+/** "" if `password` is acceptable as a new room's close password, else why not (protocol.CheckClosePassword): any length, not empty. */
 export function closePasswordProblem(password) {
-  const n = [...String(password).normalize("NFC")].length;
-  return n < MIN_CLOSE_PASSWORD_LEN
-    ? `The close password is too short (${n} characters): use at least ${MIN_CLOSE_PASSWORD_LEN}, e.g. a few random words.`
-    : "";
+  return String(password) === "" ? "The close password is empty." : "";
 }
 
 /**
